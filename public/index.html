@@ -263,8 +263,14 @@ body.chart-window-mode{margin:0;background:#070b12;overflow:hidden}
 body.chart-window-mode #hdr,body.chart-window-mode #main>*:not(#tc-chart),body.chart-window-mode #tc-chart>.grid2{display:none!important}
 body.chart-window-mode #main{display:block!important;max-width:none;padding:0;margin:0}
 body.chart-window-mode #tc-chart{display:block!important;margin:0}
-body.chart-window-mode .tv-shell{border:0;border-radius:0;min-height:100vh}
-body.chart-window-mode #tv-main-chart{height:max(220px,calc(100vh - 125px - var(--swift-adx-height, 350px)));min-height:220px}
+body.chart-window-mode .tv-shell{border:0;border-radius:0;min-height:0;height:100vh;display:flex;flex-direction:column}
+/* The popup cannot scroll (overflow hidden, no scrollbars), so every pane must fit the window:
+   the price chart takes whatever height the toolbar, volume, ADX and legend leave over. */
+body.chart-window-mode .tv-shell>*{flex:0 0 auto}
+body.chart-window-mode .tv-price-wrap{flex:1 1 220px;min-height:220px;display:flex;flex-direction:column}
+body.chart-window-mode #swift-adx-pane{flex:0 1 auto;min-height:110px}
+body.chart-window-mode .tv-legend{max-height:76px;overflow-y:auto}
+body.chart-window-mode #tv-main-chart{flex:1 1 auto;height:auto;min-height:0}
 body.chart-window-mode .tv-volume-wrap{height:110px}
 .tv-dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px}.tv-error{color:var(--amber)}
 .tv-color{width:26px;height:26px;padding:1px;border:1px solid var(--border);border-radius:4px;background:#070b12;cursor:pointer}.tv-study{display:inline-flex;align-items:center;gap:4px}
