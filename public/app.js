@@ -18,7 +18,7 @@ let MASSIVE_KEY = "server-managed";
 // Inline event attributes were converted to inert data attributes so CSP can
 // block injected scripts. Only this explicit function allowlist can run.
 const UI_ACTIONS={
-  toggleDemoMode,changeExpiration,setScenario,setSimSpeed,
+  changeExpiration,setScenario,setSimSpeed,
   switchTab,openPremiumWindow,openChartWindow,toggleAR,fetchAll,
   setPressurePremiumFilter,setCt,setSrt,setTapeViewMode,setTapePremium,
   setTapePremiumCustom,setTapeStatusFilter,setWsRange,toggleWsDebug,clearTape,
@@ -29,7 +29,7 @@ const UI_ACTIONS={
   clearCustomDrawings,fitTradingChart,loadTradingChart,focusChartWindow,
   closeChartWindow,toggleSwiftADX,toggleSwiftAutoDILines,toggleSwiftDISnap,
   toggleHammerPatterns,toggleSupplyDemand,toggleButterfly,setButterflyScale,
-  setFlowForceLength,setFlowMarkGap,enableTradingChartLiveFollow,setChartBackground
+  setFlowForceLength,enableTradingChartLiveFollow,setChartBackground
 };
 
 function parseUiArgument(token,element){
@@ -104,7 +104,7 @@ const CHART_FLOW_DB_NAME = dataKey("options-swift-chart-flow-v1");
 const CHART_FLOW_DB_STORE = "orders";
 const CHART_FLOW_FALLBACK_KEY = dataKey("options_swift_chart_flow_history_v1");
 const CHART_FLOW_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
-const CHART_FLOW_RETENTION_LABEL = "30-day persistent history";
+const CHART_FLOW_RETENTION_LABEL = "30-day history";
 const CHART_FLOW_MAX = 5000;
 let chartFlowVersion=0,flowVolumeCache=null,flowVolumeCacheVersion=-1,flowVolumeCacheMinPrem=-1;
 let tapeGroupedCache = [];
@@ -1069,9 +1069,12 @@ function simStep(){
 
   const move=simPrice-simPrice0;
   const moveText=document.getElementById("sim-move");
-  moveText.textContent=`${move.toFixed(2)} (${(move/simPrice0*100).toFixed(2)}%)`;
-  moveText.style.color=move>=0?"var(--green)":"var(--red)";
-  document.getElementById("sim-elapsed").textContent=`t+${Math.floor(simElapsed/60)}m ${simElapsed%60}s`;
+  if(moveText){
+    moveText.textContent=`${move.toFixed(2)} (${(move/simPrice0*100).toFixed(2)}%)`;
+    moveText.style.color=move>=0?"var(--green)":"var(--red)";
+  }
+  const elapsedText=document.getElementById("sim-elapsed");
+  if(elapsedText)elapsedText.textContent=`t+${Math.floor(simElapsed/60)}m ${simElapsed%60}s`;
 }
 
 function setScenario(s){
@@ -1091,30 +1094,6 @@ function setSimSpeed(v){
     if(x===v){b.classList.add("on");b.style.borderColor="var(--accent)";b.style.background="rgba(56,189,248,.12)";b.style.color="var(--accent)";}
     else{b.classList.remove("on");b.style.borderColor="";b.style.background="";b.style.color="";}
   });
-}
-
-function setDemoUrl(url, enabled){
-  if(enabled) url.searchParams.set("demo","1");
-  else url.searchParams.delete("demo");
-  return url;
-}
-
-function toggleDemoMode(){
-  const nextMode=!DEMO_MODE;
-  const url=setDemoUrl(new URL(location.href),nextMode);
-  const activeTab=document.querySelector(".tc.on");
-  if(activeTab) url.hash=activeTab.id.slice(3);
-  // Start a fresh page so pending live requests and in-memory data cannot carry over.
-  if(isChartWindowOpen()){
-    const chartUrl=new URL(url);
-    chartUrl.searchParams.set("chartWindow","1");
-    chartUrl.searchParams.delete("popout");
-    chartUrl.hash="chart";
-    chartExternalWindow.location.href=chartUrl;
-  }
-  if(isPremiumWindowOpen()) premiumExternalWindow.location.href=setDemoUrl(new URL(premiumPopoutUrl()),nextMode);
-  closeRealtimeStream();
-  location.replace(url);
 }
 
 function demoBootstrap(expiry){
@@ -2607,10 +2586,7 @@ class OptionsSwiftCanvasChart{
     // _drawPriceLines() already skips drawing any line that falls outside the
     // current bounds, so far-off levels just don't render instead of stretching
     // the scale.
-    if(!Number.isFinite(min)||!Number.isFinite(max)){min=0;max=1;}const pad=Math.max(.02,(max-min||Math.max(1,Math.abs(max)*.002))*.09),offset=Number(this.priceOffset)||0,factor=Math.max(.15,Math.min(8,Number(this.priceScaleFactor)||1)),flowRoom=typeof tvChart!=="undefined"&&this===tvChart&&!!(typeof tvStudies!=="undefined"&&tvStudies.flow);let lo=min-pad,hi=max+pad;
-    // Flow Marks on: keep pixel room above the highs for PUT labels and below the lows for CALL labels,
-    // so a candle making a new high/low never pushes its put/call premium to the wrong side.
-    if(flowRoom){const H=this._layout().height,T=Math.min(H*.3,84),B=Math.min(H*.22,64),ppx=(hi-lo)/Math.max(40,H-T-B);hi+=T*ppx;lo-=B*ppx;}
+    if(!Number.isFinite(min)||!Number.isFinite(max)){min=0;max=1;}const pad=Math.max(.02,(max-min||Math.max(1,Math.abs(max)*.002))*.09),offset=Number(this.priceOffset)||0,factor=Math.max(.15,Math.min(8,Number(this.priceScaleFactor)||1)),lo=min-pad,hi=max+pad;
     const center=(lo+hi)/2+offset,span=(hi-lo)*factor;this.boundsCache={min:center-span/2,max:center+span/2};return this.boundsCache;}
   priceToCoordinate(price){const l=this._layout(),b=this._priceBounds(),value=Number(price);if(!Number.isFinite(value))return null;return l.top+(b.max-value)/(b.max-b.min)*l.height;}
   coordinateToPrice(y){const l=this._layout(),b=this._priceBounds();return b.max-((y-l.top)/l.height)*(b.max-b.min);}
@@ -2976,6 +2952,11 @@ class OptionsSwiftCanvasChart{
     const bar=this.series.find(s=>s.type==="candles")?.data[index];
     if(bar){
       const hoverTime=formatChartHoverTime(bar.time);
+      const up=Number(bar.close)>=Number(bar.open),ohlc=`${hoverTime}  O ${Number(bar.open).toFixed(2)}  H ${Number(bar.high).toFixed(2)}  L ${Number(bar.low).toFixed(2)}  C ${Number(bar.close).toFixed(2)}`;
+      ctx.font="700 10px 'Courier New',monospace";
+      const infoWidth=Math.min(l.width-10,Math.max(318,ctx.measureText(ohlc).width+18));
+      ctx.fillStyle="rgba(7,11,18,.9)";ctx.fillRect(l.left+5,l.top+5,infoWidth,19);
+      ctx.fillStyle=up?"#34d399":"#f87171";ctx.fillText(ohlc,l.left+10,l.top+18,Math.max(10,infoWidth-10));
       const contracts=tvCandleContractTotals.get(Number(bar.time));
       const callContracts=Math.round(Number(contracts?.callContracts)||0);
       const putContracts=Math.round(Number(contracts?.putContracts)||0);
@@ -3000,7 +2981,7 @@ class OptionsSwiftCanvasChart{
       let tooltipLeft=candleX+gap;
       if(tooltipLeft+tooltipWidth>l.right-5)tooltipLeft=candleX-gap-tooltipWidth;
       tooltipLeft=Math.max(l.left+5,Math.min(l.right-tooltipWidth-5,tooltipLeft));
-      const tooltipTop=Math.max(l.top+5,Math.min(l.bottom-tooltipHeight-5,candleMid-tooltipHeight/2));
+      const tooltipTop=Math.max(l.top+29,Math.min(l.bottom-tooltipHeight-5,candleMid-tooltipHeight/2));
 
       ctx.fillStyle="rgba(7,11,18,.96)";
       ctx.fillRect(tooltipLeft,tooltipTop,tooltipWidth,tooltipHeight);
@@ -3864,7 +3845,7 @@ function normalizeChartFlowOrder(order){
     liveAsk:Number.isFinite(+order.liveAsk)&&+order.liveAsk>0?+order.liveAsk:null,
     liveTs:Number.isFinite(+order.liveTs)?+order.liveTs:null};
 }
-// ── Candle flow live mark / estimated P&L ─────────────────────────────────
+// ── Candle flow live quote (carried with each order to the chart window) ─────────────────────────────────
 // Quote source priority: live WS NBBO → chain snapshot NBBO → quote shipped
 // with the order (chart window, which has no options feed of its own).
 function flowOrderQuote(order){
@@ -3878,38 +3859,6 @@ function flowOrderQuote(order){
   }
   if(order.liveBid>0&&order.liveAsk>0)return{bid:order.liveBid,ask:order.liveAsk,ts:order.liveTs||null,src:"SYNC"};
   return null;
-}
-// Buyer or seller of premium. Execution first; otherwise infer from side + direction.
-function flowOrderRole(order){
-  const ex=String(order.execution||"").toUpperCase();
-  if(ex==="ASK BUY")return"BUY";
-  if(ex==="BID SELL")return"SELL";
-  const dir=chartFlowDirection(order);
-  if(dir==="BULLISH")return order.side==="call"?"BUY":"SELL";
-  if(dir==="BEARISH")return order.side==="put"?"BUY":"SELL";
-  return null;
-}
-// Group = same candle + same strike + same call/put + same direction.
-function flowGroupPnL(orders){
-  let size=0,cost=0,pnl=0,pnlBasis=0,priced=0,quote=null;
-  for(const {order} of orders){
-    const sz=Number(order.size||0),px=Number(order.price||0);if(!sz||!(px>0))continue;
-    size+=sz;cost+=px*sz;
-    const q=flowOrderQuote(order);if(q&&(!quote||(q.ts||0)>(quote.ts||0)))quote=q;
-    const role=flowOrderRole(order);if(!q||!role)continue;
-    // executable exit: a buyer sells at bid, a seller buys back at ask
-    const exit=role==="BUY"?q.bid:q.ask;
-    pnl+=(role==="BUY"?exit-px:px-exit)*sz*100;pnlBasis+=px*sz*100;priced++;
-  }
-  const avgFill=size?cost/size:null,mark=quote?(quote.bid+quote.ask)/2:null;
-  const stale=quote?.ts?(Date.now()-quote.ts>30000&&quote.src!=="SNAPSHOT"):false;
-  return{size,avgFill,mark,bid:quote?.bid??null,ask:quote?.ask??null,src:quote?.src||null,stale,
-    pnl:priced?pnl:null,pct:priced&&pnlBasis?pnl/pnlBasis:null,
-    markChg:mark!=null&&avgFill?(mark-avgFill)/avgFill:null,priced,role:orders.length?flowOrderRole(orders[0].order):null};
-}
-function fmtFlowPnl(r){
-  if(r.pnl==null)return r.markChg==null?"":`Δ${r.markChg>=0?"+":""}${(r.markChg*100).toFixed(1)}%`;
-  return `${r.pnl>=0?"+":"-"}${fD(Math.abs(r.pnl))} ${r.pct>=0?"+":""}${(r.pct*100).toFixed(1)}%`;
 }
 function mergeChartFlowOrders(records=[]){
   const map=new Map(chartFlowOrders.map(order=>[order.chartFlowId,order]));
@@ -4293,16 +4242,6 @@ function flowExecutionShort(execution){
   if(value==="STALE NBBO")return"STALE";
   return"MID";
 }
-const FLOW_MARK_GAPS=[10,22,38,60];
-let flowMarkGap=+(localStorage.getItem("options_swift_flow_gap")||22);if(!FLOW_MARK_GAPS.includes(flowMarkGap))flowMarkGap=22;
-function setFlowMarkGap(value){
-  const next=+value;if(!FLOW_MARK_GAPS.includes(next))return;flowMarkGap=next;
-  try{localStorage.setItem("options_swift_flow_gap",String(next));}catch(_){}
-  const sel=document.getElementById("tv-flow-gap-select");if(sel)sel.value=String(next);
-  scheduleFlowCandleLabels();
-}
-window.addEventListener("storage",e=>{if(e.key==="options_swift_flow_gap"&&e.newValue)setFlowMarkGap(e.newValue);});
-{const syncGapSel=()=>{const sel=document.getElementById("tv-flow-gap-select");if(sel)sel.value=String(flowMarkGap);};if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",syncGapSel);else syncGapSel();}
 function flowMarkPremiumText(){return `$${Math.round(chartFlowMinPremium/1000)}K+`;}
 function renderFlowCandleLabels(){
   const layer=document.getElementById("tv-flow-label-layer"),summary=document.getElementById("tv-flow-label-summary");
@@ -4316,145 +4255,51 @@ function renderFlowCandleLabels(){
     else summary.textContent=`${flowMarkPremiumText()} stored flow · ${fN(data.orderCount)} orders / ${fN(data.printCount)} prints · BULL ${fD(data.bullPremiumTotal)} · BEAR ${fD(data.bearPremiumTotal)} · UNCLEAR ${fD(data.unclearPremiumTotal)}`;
   }
   if(!tvChart||!tvCandles||!tvBars.length||!data.orderCount||!layer.clientWidth)return;
-  const W=layer.clientWidth,H=layer.clientHeight;
   const range=tvChart.timeScale().getVisibleLogicalRange();
   const first=Math.max(0,Math.floor(range?.from??0)),last=Math.min(tvBars.length-1,Math.ceil(range?.to??tvBars.length-1));
-  const visibleBars=[];
-  for(let index=first;index<=last;index++){const bar=tvDisplayBars[index]||tvBars[index];if(bar)visibleBars.push({bar,index,time:Number(bar.time)});}
-
-  // ── 1. STRICT chart grouping: ONE group per candle + strike + direction ──
-  const span=tvTimeframe*60,groups=new Map();let orderTotal=0;
+  const span=tvTimeframe*60,candidates=[];
   for(const order of getChartFlowOrders()){
     const premium=Number(order.prem||0);if(premium<chartFlowMinPremium)continue;
-    const matched=resolveFlowCandleEntry(order.ts,tvBars,span);if(!matched)continue;
-    const time=matched.time;
-    if(matched.index<first||matched.index>last)continue;
-    const entry={bar:tvDisplayBars[matched.index]||tvBars[matched.index],index:matched.index};
-    const bias=chartFlowDirection(order),strike=Number(order.strike),key=`${time}|${order.side}|${strike}|${bias}`;
-    let g=groups.get(key);
-    if(!g){
-      const {bar,index}=entry,x=tvChart.timeScale().timeToCoordinate(time),highY=tvCandles.priceToCoordinate(bar.high),lowY=tvCandles.priceToCoordinate(bar.low);
-      if(!Number.isFinite(x)||!Number.isFinite(highY)||!Number.isFinite(lowY))continue;
-      g={key,time,index,x,highY,lowY,bias,strike,optSide:order.side,orders:[],premium:0,callPrem:0,putPrem:0};groups.set(key,g);
-    }
-    g.orders.push({order,premium});g.premium+=premium;if(order.side==="call")g.callPrem+=premium;else g.putPrem+=premium;orderTotal++;
+    const matched=resolveFlowCandleEntry(order.ts,tvBars,span);if(!matched||matched.index<first||matched.index>last)continue;
+    const time=matched.time,index=matched.index,bar=tvDisplayBars[index]||tvBars[index],x=tvChart.timeScale().timeToCoordinate(time),highY=tvCandles.priceToCoordinate(bar.high),lowY=tvCandles.priceToCoordinate(bar.low);
+    if(!Number.isFinite(x)||!Number.isFinite(highY)||!Number.isFinite(lowY))continue;
+    candidates.push({order,index,time,x,highY,lowY,premium,bias:chartFlowDirection(order)});
   }
-  if(!groups.size)return;
-  const list=[...groups.values()];
-  for(const g of list){
-    g.orders.sort((a,b)=>b.premium-a.premium);
-    g.live=flowGroupPnL(g.orders);g.pnlText=fmtFlowPnl(g.live);
-    // PUT premium above the candle high, CALL premium below the candle low
-    // (colour still shows direction: green bullish / red bearish / amber unclear)
-    g.side=g.optSide==="put"?"above":"below";
-  }
-  // an UNCLEAR group sharing a wick with a directional group sits one step further out
-  const wickSlots=new Map();
-  for(const g of [...list].sort((a,b)=>(a.bias==="UNCLEAR")-(b.bias==="UNCLEAR"))){const k=`${g.time}|${g.side}`,n=wickSlots.get(k)||0;g.slot=n;wickSlots.set(k,n+1);}
-
-  // ── 2. geometry & tier budgets scale with chart width and zoom ──
-  const maxPrem=Math.max(...list.map(g=>g.premium)),minPrem=chartFlowMinPremium;
-  const dotSize=p=>Math.round(7+9*Math.sqrt(Math.max(0,(p-minPrem))/Math.max(1,maxPrem-minPrem)));
-  const barPx=W/Math.max(1,last-first+1);
-  const fullBudget=Math.max(3,Math.floor(W/(barPx<6?220:150)));   // detailed labels
-  const chipBudget=Math.max(6,Math.floor(W/(barPx<6?90:60)));     // short $ chips
-  const TOP_RESERVED=38,BOTTOM_RESERVED=12,LANE0=14,LANE_STEP=19,MAX_LANES=9,LABEL_H=16,GAP_X=5,GAP_Y=2;
-  const occupied=[];
-  // keep-out box around every visible candle so no mark ever covers a wick end
-  const WICK_PAD=Math.max(6,flowMarkGap*.6),candleCols=[];
-  for(let index=first;index<=last;index++){
-    const bar=tvDisplayBars[index]||tvBars[index];if(!bar)continue;
-    const x=tvChart.timeScale().timeToCoordinate(bar.time),hy=tvCandles.priceToCoordinate(bar.high),ly=tvCandles.priceToCoordinate(bar.low);
-    if(!Number.isFinite(x)||!Number.isFinite(hy)||!Number.isFinite(ly))continue;
-    const half=Math.max(2,barPx*.45);candleCols.push({x,hy,ly});
-    occupied.push({left:x-half,right:x+half,top:hy-WICK_PAD,bottom:ly+WICK_PAD});
-  }
-  const localExtreme=(x,halfW,side)=>{let v=null;for(const c of candleCols){if(Math.abs(c.x-x)>halfW+barPx*.5)continue;const y=side==="above"?c.hy:c.ly;v=v==null?y:(side==="above"?Math.min(v,y):Math.max(v,y));}return v;};
-  const aiPanel=document.getElementById("os-ai-panel");
-  if(aiPanel&&aiPanel.offsetParent){const a=aiPanel.getBoundingClientRect(),r=layer.getBoundingClientRect();occupied.push({left:a.left-r.left-4,right:a.right-r.left+4,top:a.top-r.top-4,bottom:a.bottom-r.top+4});}
-  const overlaps=b=>occupied.some(o=>b.left<o.right+GAP_X&&b.right>o.left-GAP_X&&b.top<o.bottom+GAP_Y&&b.bottom>o.top-GAP_Y);
-  const col=b=>b==="BULLISH"?"#34d399":b==="BEARISH"?"#fb7185":"#fbbf24";
-  const arrowOf=b=>b==="BULLISH"?"▲":b==="BEARISH"?"▼":"◆";
-  const strikeTxt=o=>{const s=Number(o.strike);return Number.isInteger(s)?String(s):String(s).replace(/0+$/,"").replace(/\.$/,"");};
-
-  // ── 3. dots: every group gets a premium-sized dot on its wick (never hidden) ──
+  const maxLabels=Math.min(180,Math.max(50,Math.floor(layer.clientWidth/6)));
+  const selected=(candidates.length>maxLabels?[...candidates].sort((a,b)=>b.premium-a.premium).slice(0,maxLabels):candidates).sort((a,b)=>a.index-b.index||b.premium-a.premium);
   const fragment=document.createDocumentFragment();
-  for(const g of list){
-    const d=dotSize(g.premium),dir=g.side==="above"?-1:1;
-    const own=g.side==="above"?g.highY:g.lowY,near=localExtreme(g.x,d/2,g.side),wickY=near==null?own:(g.side==="above"?Math.min(own,near):Math.max(own,near));
-    g.dotD=d;g.dotY=wickY+dir*(flowMarkGap+d/2+g.slot*(d+3));
-    // dots are drawn under labels; register them so labels don't cover them
-    occupied.push({left:g.x-d/2,right:g.x+d/2,top:g.dotY-d/2,bottom:g.dotY+d/2});
-  }
-
-  // ── 4. labels: biggest groups first, full → chip → dot-only ──
-  const ranked=[...list].sort((a,b)=>b.premium-a.premium);
-  let fullCount=0,chipCount=0;
-  const place=(g,text,width)=>{
-    const sides=[g.side]; // puts always above, calls always below — never flipped to the other side
-    const cx=Math.max(width/2+2,Math.min(W-width/2-2,g.x));
-    for(const side of sides){
-      const sd=side==="above"?-1:1,edge=side===g.side?g.dotY+sd*(g.dotD/2):(side==="above"?g.highY:g.lowY)+sd*flowMarkGap;
-      for(let lane=0;lane<MAX_LANES;lane++){
-        const cy=edge+sd*(LANE0+lane*LANE_STEP-(side===g.side?6:0));
-        if(cy-LABEL_H/2<TOP_RESERVED||cy+LABEL_H/2>H-BOTTOM_RESERVED)continue;
-        const box={left:cx-width/2,right:cx+width/2,top:cy-LABEL_H/2,bottom:cy+LABEL_H/2};
-        if(overlaps(box))continue;
-        occupied.push(box);return{cx,cy,side,box};
-      }
-    }
-    return null;
-  };
-  for(const g of ranked){
-    const top=g.orders[0].order,n=g.orders.length,arrow=arrowOf(g.bias);
-    const lead=`${top.side==="call"?"C":"P"}${strikeTxt(top)} ${flowExecutionShort(top.execution)} ${flowOrderDte(top)}DTE`;
-    let tier=null,text=null,pos=null;
-    const mk="";
-    const pl="";
-    if(fullCount<fullBudget){
-      text=n>1?`${arrow} ${fD(g.premium)} ×${n} · ${lead}`:`${arrow} ${lead} ${fD(g.premium)}`;
-      const extra=`${mk}${pl}`?` ·${mk}${pl}`:"";
-      pos=place(g,text+extra,(text+extra).length*6.1+14);if(pos)tier="full";
-    }
-    if(!tier&&chipCount<chipBudget){
-      text=`${arrow} ${top.side==="call"?"C":"P"}${strikeTxt(top)} ${fD(g.premium).replace(/\.0K$/,"K").replace(/(\.\d)\dM$/,"$1M")}${n>1?` ×${n}`:""}`;
-      pos=place(g,text+pl,(text+pl).length*6.1+10);if(pos)tier="chip";
-    }
-    g.tier=tier||"dot";g.text=text;g.pos=pos;
-    if(tier==="full")fullCount++;else if(tier==="chip")chipCount++;
-  }
-
-  // ── 5. draw ──
-  for(const g of list){
-    const outcome=flowOutcomeForDirection(g.time,g.bias),c=col(g.bias);
+  const occupied=[],baseOffset=150,laneStep=28,maxLocalLanes=7,labelHalfHeight=10;
+  const overlaps=box=>occupied.some(other=>box.left<other.right+4&&box.right>other.left-4&&box.top<other.bottom+3&&box.bottom>other.top-3);
+  let renderedCount=0;
+  [...selected].sort((a,b)=>b.premium-a.premium).forEach(item=>{
+    const {order,bias}=item,outcome=flowOutcomeForDirection(item.time,bias);
+    const type=order.side==="call"?"C":"P",execution=String(order.execution||"MID/UNCLEAR").replace("MID / UNCLEAR","MID/UNCLEAR"),executionShort=flowExecutionShort(order.execution),dte=flowOrderDte(order);
+    const strike=Number(order.strike),strikeText=Number.isInteger(strike)?String(strike):String(strike).replace(/0+$/,"").replace(/\.$/,"");
+    const arrow=bias==="BULLISH"?"▲":bias==="BEARISH"?"▼":"◆",labelText=`${arrow} ${type}${strikeText} ${executionShort} ${dte}DTE ${fD(item.premium)}`;
+    const estimatedWidth=Math.max(112,Math.min(208,labelText.length*6.35+16));
+    const labelX=Math.max(estimatedWidth/2+2,Math.min(layer.clientWidth-estimatedWidth/2-2,item.x));
+    const preferred=bias==="BEARISH"?"above":bias==="BULLISH"?"below":order.side==="put"?"above":"below",sides=preferred==="above"?["above","below"]:["below","above"];
+    let placement=null,top=null,box=null;
+    for(const side of sides){for(let lane=0;lane<maxLocalLanes;lane++){
+      const candidateTop=side==="above"?item.highY-baseOffset-lane*laneStep:item.lowY+baseOffset+lane*laneStep;
+      if(candidateTop-labelHalfHeight<38||candidateTop+labelHalfHeight>layer.clientHeight-12)continue;
+      const candidateBox={left:labelX-estimatedWidth/2,right:labelX+estimatedWidth/2,top:candidateTop-labelHalfHeight,bottom:candidateTop+labelHalfHeight};
+      if(overlaps(candidateBox))continue;
+      placement=side;top=candidateTop;box=candidateBox;break;
+    }if(placement)break;}
+    if(!placement)return;
+    occupied.push(box);
+    const candleY=placement==="above"?item.highY:item.lowY,labelEdgeY=top+(placement==="above"?labelHalfHeight:-labelHalfHeight);
+    const connector=document.createElement("div");connector.className="tv-flow-connector";connector.style.left=`${item.x}px`;connector.style.top=`${Math.min(candleY,labelEdgeY)}px`;connector.style.height=`${Math.max(4,Math.abs(candleY-labelEdgeY))}px`;connector.style.borderLeftColor=bias==="BULLISH"?"rgba(52,211,153,.55)":bias==="BEARISH"?"rgba(251,113,133,.55)":"rgba(251,191,36,.45)";
+    const badge=document.createElement("div");badge.className=`tv-flow-candle-label ${placement} ${bias.toLowerCase()}`;badge.style.left=`${labelX}px`;badge.style.top=`${top}px`;
+    const main=document.createElement("span");main.className=`flow-order-main ${bias.toLowerCase()}`;main.textContent=labelText;
     const outcomeText=outcome.pending?`${outcome.horizon}m result pending`:outcome.movePct==null?`${outcome.horizon}m result unavailable`:`${outcome.horizon}m ${outcome.followed?"FOLLOWED ✓":"DID NOT FOLLOW ✕"} · SPY ${outcome.movePct>=0?"+":""}${(outcome.movePct*100).toFixed(2)}%`;
-    const rows=g.orders.slice(0,10).map(({order,premium})=>`  ${order.side==="call"?"C":"P"}${strikeTxt(order)} ${flowExecutionShort(order.execution)} ${flowOrderDte(order)}DTE ${fD(premium)} · ${fN(order.size)} ct${Number(order.printCount||1)>1?` · ${fN(order.printCount)} prints`:""}`);
-    if(g.orders.length>10)rows.push(`  … +${g.orders.length-10} more`);
-    const L=g.live,px=v=>v==null?"—":`$${v.toFixed(2)}`;
-    const roleTxt=L.role==="BUY"?"buyer → exit at BID":L.role==="SELL"?"seller → exit at ASK":"direction unclear → no executable P&L";
-    const liveTxt=`${g.optSide==="call"?"CALL":"PUT"} $${strikeTxt({strike:g.strike})} · ${fN(L.size)} ct · avg fill ${px(L.avgFill)}\nMARK ${px(L.mark)}${L.stale?" (stale)":""} · bid ${px(L.bid)} / ask ${px(L.ask)}${L.src?` · ${L.src}`:" · no quote"}\nEST P&L ${L.pnl==null?"—":`${L.pnl>=0?"+":"-"}${fD(Math.abs(L.pnl))} (${L.pct>=0?"+":""}${(L.pct*100).toFixed(1)}%)`} · ${roleTxt}`;
-    const tip=`${formatMarketTime(chartTimeDate(g.time),false,false)} · ${g.bias} · ${fD(g.premium)} in ${g.orders.length} order${g.orders.length===1?"":"s"}\n${liveTxt}\n${rows.join("\n")}\n${outcomeText}`;
-
-    const dot=document.createElement("div");dot.className=`tv-flow-dot ${g.bias.toLowerCase()}${outcome.followed===false?" failed":""}`;
-    dot.style.cssText=`left:${g.x}px;top:${g.dotY}px;width:${g.dotD}px;height:${g.dotD}px;--c:${c}`;dot.title=tip;
-    fragment.append(dot);
-    if(g.tier==="dot")continue;
-    const {cx,cy,side}=g.pos,labelEdge=cy+(side==="above"?LABEL_H/2:-LABEL_H/2),dist=Math.abs(labelEdge-g.dotY);
-    if(dist>g.dotD/2+6){
-      const conn=document.createElement("div");conn.className="tv-flow-connector";
-      conn.style.cssText=`left:${g.x}px;top:${Math.min(g.dotY,labelEdge)}px;height:${dist}px;border-left-color:${c}66`;
-      fragment.append(conn);
-    }
-    const badge=document.createElement("div");badge.className=`tv-flow-candle-label ${g.tier} ${g.bias.toLowerCase()}`;
-    badge.style.left=`${cx}px`;badge.style.top=`${cy}px`;badge.title=tip;
-    const main=document.createElement("span");main.className=`flow-order-main ${g.bias.toLowerCase()}`;main.textContent=g.text;
-
-
-    // Follow-through check/X intentionally hidden on chart labels.
-    badge.append(main);fragment.append(badge);
-  }
+    badge.append(main);
+    badge.title=`ONE STORED ORDER · ${order.side.toUpperCase()} $${order.strike} · ${execution} · ${dte}DTE · ${bias} · ${fD(item.premium)} · ${fN(order.size)} contracts · ${fN(order.printCount||1)} original print${Number(order.printCount||1)===1?"":"s"} · ${order.orderType||"ORDER"} · ${outcomeText}`;
+    fragment.append(connector,badge);renderedCount++;
+  });
   layer.appendChild(fragment);
-  if(summary){const hidden=list.filter(g=>g.tier==="dot").length;summary.textContent+=` · ${list.length} clusters (${fullCount} labelled, ${chipCount} chips${hidden?`, ${hidden} dot-only — hover or zoom in`:""})`;}
+  if(summary&&renderedCount<candidates.length)summary.textContent+=` · showing ${renderedCount} of ${candidates.length} visible orders as local flow marks · zoom in for all`;
 }
 function scheduleFlowCandleLabels(){
   if(!CHART_WINDOW_MODE&&isChartWindowOpen()){scheduleChartWindowFlowSync();return;}
@@ -4624,7 +4469,6 @@ function toggleChartStudy(name,btn){
     if(tvChart){tvChart.showVolumeProfile=enabled;tvChart.render();}
   }
   if(name==="flowForce")try{localStorage.setItem("options_swift_flow_force",enabled?"1":"0");}catch(_){}
-  if(name==="flow"&&tvChart){tvChart._invalidateBounds();tvChart.render();} // add/remove put/call label headroom
   applyTradingChartData(false);
   if(CHART_WINDOW_MODE)sendChartWindowCommand("study",{name,value:enabled});
   else if(isChartWindowOpen())scheduleChartWindowSync(true);
@@ -5495,14 +5339,7 @@ function startSpyPoll(){clearInterval(spyPollTimer);}
 function stopSpyPoll(){ clearInterval(spyPollTimer); }
 
 setChartFlowMinPremium(chartFlowMinPremium,true);
-if(DEMO_MODE){
-  initSimOI(simPrice0);
-  document.getElementById("sim-bar").style.display="flex";
-  document.querySelector(".tv-demo-label").hidden=false;
-}
-const demoButton=document.getElementById("demo-toggle");
-demoButton.textContent=DEMO_MODE?"Demo: ON":"Demo: OFF";
-demoButton.setAttribute("aria-pressed",String(DEMO_MODE));
+if(DEMO_MODE)initSimOI(simPrice0);
 syncTradingChartModeUI();
 initChartFlowChannel();
 if(CHART_WINDOW_MODE){

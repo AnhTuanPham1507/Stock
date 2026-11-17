@@ -26,9 +26,7 @@ body{background:var(--bg);color:var(--bright);font-family:'Inter',system-ui,sans
 .blink{animation:bl 1.2s step-start infinite}
 @keyframes bl{50%{opacity:.12}}
 
-.demo-toggle[aria-pressed="true"],.demo-badge{background:rgba(167,139,250,.14);color:#c4b5fd;border:1px solid rgba(167,139,250,.4)}
-.tv-demo-label{display:none}
-body.chart-window-mode .tv-demo-label:not([hidden]){display:inline-block}
+.demo-badge{background:rgba(167,139,250,.14);color:#c4b5fd;border:1px solid rgba(167,139,250,.4)}
 
 /* ── main ── */
 #main{display:none;padding:14px 18px;flex-direction:column;gap:12px}
@@ -221,7 +219,7 @@ body.premium-window-mode .premium-popout-bar{display:none}
 .tv-mode-group .tv-btn{border:0;border-radius:0}.tv-mode-group .tv-btn+.tv-btn{border-left:1px solid #223149}
 .tv-divider{width:1px;height:22px;background:var(--border);margin:0 3px}
 .tv-status{margin-left:auto;font:10px 'Courier New',monospace;color:#91a7bb}
-#tv-main-chart{height:620px;position:relative}.tv-volume-wrap{height:135px;border-top:1px solid var(--border);position:relative}
+#tv-main-chart{height:500px;position:relative}.tv-volume-wrap{height:135px;border-top:1px solid var(--border);position:relative}
 #tv-volume-chart{height:100%}.tv-watermark{position:absolute;left:14px;top:12px;z-index:2;pointer-events:none;font:700 10px 'Courier New',monospace;color:#70849a}
 #tv-chart-watermark{top:auto;bottom:12px}
 .os-chart-canvas{display:block;width:100%;height:100%;cursor:crosshair;touch-action:none;user-select:none}
@@ -233,20 +231,8 @@ body.premium-window-mode .premium-popout-bar{display:none}
 .tv-flow-candle-label.bearish{color:#ff7183;background:rgba(58,18,27,.92);border-color:rgba(251,91,113,.74);box-shadow:0 2px 8px rgba(0,0,0,.72),inset 0 0 9px rgba(251,113,133,.18),0 0 5px rgba(244,63,94,.12)}
 .tv-flow-candle-label.unclear{color:#f6c85f;background:rgba(55,40,10,.92);border-color:rgba(251,191,36,.72)}
 .tv-flow-candle-label::after{display:none}
-.tv-flow-label-layer .tv-flow-dot,.tv-flow-label-layer .tv-flow-candle-label{pointer-events:auto;cursor:help}
-.tv-flow-dot{position:absolute;z-index:0;transform:translate(-50%,-50%);border-radius:50%;background:color-mix(in srgb,var(--c) 38%,transparent);border:1.5px solid var(--c);box-shadow:0 0 6px color-mix(in srgb,var(--c) 45%,transparent)}
-.tv-flow-dot.failed{border-style:dashed;background:transparent;box-shadow:none}
-.tv-flow-candle-label.full,.tv-flow-candle-label.chip{padding:1px 6px;border-radius:3px;font:800 10px/14px 'Courier New',monospace;box-shadow:0 1px 4px rgba(0,0,0,.6)}
-.tv-flow-candle-label.chip{padding:1px 5px;opacity:.9}
-.tv-flow-candle-label.full .flow-order-main,.tv-flow-candle-label.chip .flow-order-main{font-size:10px;text-shadow:none;letter-spacing:0}
+.tv-flow-label-layer .tv-flow-candle-label{pointer-events:auto;cursor:help}
 .tv-flow-candle-label:hover{z-index:5;opacity:1}
-.tv-flow-candle-label .flow-mark{color:#d8e6f5;font-weight:800}
-.tv-flow-candle-label .flow-pnl{font-weight:900}
-.tv-flow-candle-label .flow-pnl.up{color:#4ade80}
-.tv-flow-candle-label .flow-pnl.down{color:#ff6b81}
-.tv-flow-candle-label .flow-pnl.flat{color:#cbd5e1}
-.tv-flow-candle-label .flow-result{font-style:normal;margin-left:5px}.tv-flow-candle-label .flow-result.ok{color:#34d399}.tv-flow-candle-label .flow-result.no{color:#f87171}
-.tv-flow-connector{border-left-style:solid!important;opacity:.7}
 
 /* ── Options Swift AI decision layer ── */
 .os-ai-panel{position:absolute;left:10px;right:auto;top:10px;z-index:7;width:242px;max-width:calc(100% - 78px);padding:7px 8px;border:1px solid rgba(56,189,248,.35);border-radius:5px;background:rgba(4,9,16,.92);box-shadow:0 5px 18px rgba(0,0,0,.32);font-family:'Courier New',monospace;pointer-events:none;backdrop-filter:blur(3px)}
@@ -269,8 +255,6 @@ body.premium-window-mode .premium-popout-bar{display:none}
 .tv-flow-candle-label .flow-types{display:block;color:#b9c9d8;font-size:9px}.tv-flow-candle-label .flow-outcome{display:block;margin-top:1px;font-size:9px}.tv-flow-candle-label .flow-outcome.followed{color:#34d399}.tv-flow-candle-label .flow-outcome.failed{color:#f87171}.tv-flow-candle-label .flow-outcome.pending{color:#7f96ab}
 .tv-flow-candle-label .flow-order-main{display:block;color:inherit;font-size:10px;font-weight:900;letter-spacing:.25px;text-shadow:0 0 5px currentColor}.tv-flow-candle-label .flow-order-main.bullish,.tv-flow-candle-label .flow-order-main.bearish,.tv-flow-candle-label .flow-order-main.unclear{color:inherit}
 .tv-legend{display:flex;gap:14px;flex-wrap:wrap;padding:7px 11px;border-top:1px solid var(--border);font:10px 'Courier New',monospace;color:#9eb2c6;background:#080d16}
-/* Hide the informational legend without removing live indicator state or calculations. */
-.tv-legend{display:none!important}
 .tv-chart-window-notice{display:none;min-height:545px;align-items:center;justify-content:center;flex-direction:column;gap:12px;padding:30px;text-align:center;font:700 12px/1.7 'Courier New',monospace;color:#aebfd0}
 .tv-shell.chart-detached .tv-price-wrap,.tv-shell.chart-detached .tv-volume-wrap,.tv-shell.chart-detached .tv-legend,.tv-shell.chart-detached #swift-adx-pane{display:none}
 .tv-shell.chart-detached .tv-chart-window-notice{display:flex}
@@ -284,7 +268,7 @@ body.chart-window-mode #tv-main-chart{height:max(220px,calc(100vh - 125px - var(
 body.chart-window-mode .tv-volume-wrap{height:110px}
 .tv-dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px}.tv-error{color:var(--amber)}
 .tv-color{width:26px;height:26px;padding:1px;border:1px solid var(--border);border-radius:4px;background:#070b12;cursor:pointer}.tv-study{display:inline-flex;align-items:center;gap:4px}
-@media(max-width:700px){#tv-main-chart{height:470px}.tv-volume-wrap{height:110px}.tv-flow-candle-label{min-width:58px;padding:3px 5px;font-size:10px}.tv-status{width:100%;margin-left:0}.tv-shell{min-height:570px}}
+@media(max-width:700px){#tv-main-chart{height:390px}.tv-volume-wrap{height:110px}.tv-flow-candle-label{min-width:58px;padding:3px 5px;font-size:10px}.tv-status{width:100%;margin-left:0}.tv-shell{min-height:570px}}
 
 
   /* ADX pane resize grip; placed above the plot so drawing remains usable. */
@@ -298,7 +282,7 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
   body.swift-adx-resizing,body.swift-adx-resizing *{cursor:ns-resize!important;user-select:none!important}
 
 /* Hide Options Swift AI overlay without changing calculations or chart logic. */
-#os-ai-panel{display:block!important;width:260px;max-width:calc(100% - 78px)}
+#os-ai-panel{display:none!important}
 </style>
 </head>
 <body>
@@ -311,7 +295,6 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
     <span id="opt-ws-badge" class="badge" style="display:none;background:rgba(167,139,250,.14);color:#a78bfa;border:1px solid rgba(167,139,250,.3)">OPT STREAM OFF</span>
   </div>
   <div style="display:flex;align-items:center;gap:12px">
-    <button id="demo-toggle" class="btn demo-toggle" type="button" data-onclick="toggleDemoMode()" aria-pressed="false">Demo: OFF</button>
     <span id="status-txt" class="mono" style="font-size:8px;color:var(--dim)">connecting to server…</span>
     <span id="spin" style="display:none;font-family:'Courier New',monospace;font-size:9px;color:var(--accent)">⟳</span>
     <span class="mono" style="font-size:9px;color:var(--text)"><span class="blink" style="color:var(--green)">●</span> <span id="clk"></span></span>
@@ -324,7 +307,7 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
 
   <!-- stat strip -->
   <div class="strip">
-    <div class="stat"><div class="sl">SPY</div><div class="sv" id="spy-v" style="color:var(--dim)">—</div><div class="ss" id="spy-c"></div><div class="mono" id="spy-src" style="font-size:8px;color:var(--dim);margin-top:2px">connecting…</div></div>
+    <div class="stat"><div class="sl">SPY</div><div class="sv" id="spy-v" style="color:var(--dim)">—</div><div class="ss" id="spy-c"></div></div>
     <div class="stat" style="flex:1;min-width:180px">
       <div class="sl">EXPIRY</div>
       <input id="expiry-select" class="expiry-select" type="date" aria-label="Select option expiration date" data-onchange="changeExpiration(this.value)"/>
@@ -335,22 +318,6 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
       <div class="sv" id="ct-v" style="font-size:18px">—</div>
       <div class="ss" id="ct-s" style="color:var(--dim)"></div>
     </div>
-  </div>
-
-  <!-- sim control bar -->
-  <div id="sim-bar" style="display:none;background:rgba(167,139,250,.07);border:1px solid rgba(167,139,250,.25);border-radius:6px;padding:9px 14px;align-items:center;gap:10px;flex-wrap:wrap">
-    <span class="mono" style="font-size:9px;color:#a78bfa;letter-spacing:2px">◈ SIMULATION</span>
-    <span class="mono" style="font-size:8px;color:var(--dim)">SCENARIO</span>
-    <button class="btn on" id="sc-bull"  data-onclick="setScenario('bull')"  style="font-size:8px;padding:3px 8px;border-color:#34d399;background:rgba(52,211,153,.12);color:#34d399">BULL RUN</button>
-    <button class="btn"    id="sc-bear"  data-onclick="setScenario('bear')"  style="font-size:8px;padding:3px 8px">BEAR DROP</button>
-    <button class="btn"    id="sc-chop"  data-onclick="setScenario('chop')"  style="font-size:8px;padding:3px 8px">CHOP</button>
-    <button class="btn"    id="sc-spike" data-onclick="setScenario('spike')" style="font-size:8px;padding:3px 8px">VOL SPIKE</button>
-    <span class="mono" style="font-size:8px;color:var(--dim);margin-left:4px">SPEED</span>
-    <button class="btn on" id="sp-1" data-onclick="setSimSpeed(1)"  style="font-size:8px;padding:3px 8px;border-color:var(--accent);background:rgba(56,189,248,.12);color:var(--accent)">1×</button>
-    <button class="btn"    id="sp-2" data-onclick="setSimSpeed(2)"  style="font-size:8px;padding:3px 8px">2×</button>
-    <button class="btn"    id="sp-5" data-onclick="setSimSpeed(5)"  style="font-size:8px;padding:3px 8px">5×</button>
-    <span class="mono" id="sim-move" style="font-size:10px;font-weight:700;margin-left:4px">—</span>
-    <span class="mono" id="sim-elapsed" style="font-size:8px;color:var(--dim)"></span>
   </div>
 
   <!-- signal box -->
@@ -871,7 +838,6 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
   <div id="tc-chart" class="tc">
     <div class="tv-shell">
       <div class="tv-toolbar">
-        <span class="badge demo-badge tv-demo-label" hidden>DEMO · MOCK DATA</span>
         <span class="tv-symbol">SPY</span><span id="tv-live-price" class="tv-live">—</span><span class="os-chart-badge">OPTIONS SWIFT CANVAS</span>
         <span class="tv-divider"></span>
         <button class="tv-btn on" data-tf="1" data-onclick="setChartTimeframe(1,this)">1m</button>
@@ -900,7 +866,7 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
         <button id="tv-hammer-btn" class="tv-btn on" data-onclick="toggleHammerPatterns(this)" title="Mark detected completed candle patterns; zoom in to see labels. Patterns are not confirmed predictions.">All Candle Patterns</button>
         <button id="tv-sd-btn" class="tv-btn on" data-onclick="toggleSupplyDemand(this)" title="Dynamic SPY supply and demand zones with strength scoring">S/D Zones</button>
         <span class="tv-study"><button id="tv-bfly-btn" class="tv-btn on" data-onclick="toggleButterfly(this)" title="Auto-detect bullish / bearish harmonic Butterfly (XABCD): B ≈ 0.786 XA, C 0.382–0.886 AB, D 1.27–1.618 XA. Shows forming patterns with their PRZ before D completes.">Butterfly</button><select id="tv-bfly-scale" class="tv-flow-select" aria-label="Butterfly swing size" title="Swing size used to find X-A-B-C-D pivots" data-onchange="setButterflyScale(this.value)"><option value="auto">Auto</option><option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option></select></span>
-        <span class="tv-study"><button id="tv-flow-btn" class="tv-btn on" data-onclick="toggleChartStudy('flow',this)" title="Show or hide stored option-flow marks inside the price chart">Flow Marks</button><select id="tv-flow-premium-select" class="tv-flow-select" aria-label="Minimum flow-mark premium" data-onchange="setChartFlowMinPremium(this.value)"><option value="200000">$200K+</option><option value="300000">$300K+</option><option value="400000">$400K+</option><option value="500000">$500K+</option></select><select id="tv-flow-gap-select" class="tv-flow-select" aria-label="Flow mark distance from candle wicks" title="How far call/put flow marks sit from the candle wick ends" data-onchange="setFlowMarkGap(this.value)"><option value="10">Gap: Near</option><option value="22">Gap: Mid</option><option value="38">Gap: Far</option><option value="60">Gap: Max</option></select></span>
+        <span class="tv-study"><button id="tv-flow-btn" class="tv-btn on" data-onclick="toggleChartStudy('flow',this)" title="Show or hide stored option-flow marks inside the price chart">Flow Marks</button><select id="tv-flow-premium-select" class="tv-flow-select" aria-label="Minimum flow-mark premium" data-onchange="setChartFlowMinPremium(this.value)"><option value="200000">$200K+</option><option value="300000">$300K+</option><option value="400000">$400K+</option><option value="500000">$500K+</option></select></span>
         <select id="os-draw-tool" class="tv-flow-select" aria-label="Drawing tool" data-onchange="setCustomDrawTool(this.value)">
           <option value="trend">Trend Line</option>
           <option value="ray">Ray</option>
@@ -926,7 +892,7 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
       </div>
       <div class="tv-chart-window-notice"><div>The live chart is running in its own browser window.<br>The embedded renderer is paused to reduce dashboard lag.</div><div class="tv-window-actions"><button class="tv-btn on" data-onclick="focusChartWindow()">FOCUS CHART WINDOW</button><button class="tv-btn" data-onclick="closeChartWindow()">RETURN CHART HERE</button></div></div>
       <div class="tv-price-wrap" style="position:relative"><div id="tv-chart-watermark" class="tv-watermark tv-brand-watermark"><span class="tv-brand-name">OPTIONSWIFT</span><span class="tv-brand-meta">SPY · LIVE CANDLES · NEW YORK TIME</span></div><div id="tv-flow-label-layer" class="tv-flow-label-layer" aria-hidden="true"></div>
-<div id="os-ai-panel" class="os-ai-panel os-ai-wait" style="display:block!important">
+<div id="os-ai-panel" class="os-ai-panel os-ai-wait" style="display:none!important">
   <div class="os-ai-direction" style="margin-top:6px;padding-top:6px;border-top:1px solid #31547d;font:800 9px 'Courier New',monospace">
     <div style="color:#7dd3fc;letter-spacing:1px">CANDLE + FLOW DIRECTION · EXPERIMENTAL</div>
     <div id="os-ai-pattern" style="margin-top:4px;color:#cbd5e1">PATTERN: WAITING</div>
@@ -937,8 +903,7 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
   </div>
 </div>
 <div id="tv-main-chart"></div></div>
-      <!-- Volume pane is kept off-screen for internal candle/volume-series synchronization; not displayed. -->
-      <div class="tv-volume-wrap" aria-hidden="true"><div id="tv-volume-chart"></div></div>
+      <div class="tv-volume-wrap"><div class="tv-watermark">VOLUME</div><div id="tv-volume-chart"></div></div>
       <div id="swift-adx-pane" title="Drag the top divider to resize ADX/DI" style="height:450px;position:relative;border-top:1px solid #223149;background:#070b12"><div id="swift-adx-resizer" role="separator" aria-label="Resize ADX/DI panel" aria-orientation="horizontal" tabindex="0" title="Drag UP to enlarge ADX / DOWN to shrink · arrow keys also work"><span></span></div><div id="swift-adx-values" style="position:absolute;top:5px;left:12px;z-index:2;font:800 11px Courier New,monospace;color:#cbd5e1">ADX (14) · waiting for candles</div><canvas id="swift-adx-canvas" style="width:100%;height:100%;display:block"></canvas><div id="swift-adx-bottom-resizer" role="separator" aria-label="Resize ADX panel from bottom" aria-orientation="horizontal" tabindex="0" title="Drag down to enlarge ADX, up to shrink"><span></span></div></div>
       <div class="tv-legend">
         <span id="tv-candle-mode-note">Price: standard OHLC candles</span>
@@ -949,8 +914,8 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
         <span><i id="tv-dot-ema200" class="tv-dot" style="background:#f97316"></i>EMA 200</span>
         <span><i id="tv-dot-bb" class="tv-dot" style="background:#22d3ee"></i>Bollinger Bands (20, 2)</span>
         <span id="tv-flow-label-summary"><i class="tv-dot" style="background:#34d399"></i>≥$200K flow: waiting for captured prints</span>
-        <span id="tv-flow-storage-status" style="color:#fbbf24">● Loading persistent chart flow history…</span>
-        <span>Flow marks: one dot per candle + strike + direction (size = premium) · biggest clusters get labels, next get $ chips · hover any mark for the order list</span>
+        <span id="tv-flow-storage-status" style="color:#fbbf24">● Loading stored flow history…</span>
+        <span>Flow marks: ▲ C760 ASK 0DTE $250K or ▼ P755 BID 0DTE $250K · labels stay away from candles · hover for full details and 15m result</span>
         <span id="tv-bfly-summary"><i class="tv-dot" style="background:#a78bfa"></i>Butterfly: waiting for candles</span>
         <span id="tv-sd-summary"><i class="tv-dot" style="background:#10b981"></i>S/D: waiting for candles</span>
         <span><i class="tv-dot" style="background:#fbbf24"></i>Volume Profile: visible range · POC / VAH / VAL · 70% value area</span>
