@@ -221,10 +221,7 @@ body.premium-window-mode .premium-popout-bar{display:none}
 .tv-status{margin-left:auto;font:10px 'Courier New',monospace;color:#91a7bb}
 #tv-main-chart{height:500px;position:relative}.tv-volume-wrap{height:135px;border-top:1px solid var(--border);position:relative}
 #tv-volume-chart{height:100%}.tv-watermark{position:absolute;left:14px;top:12px;z-index:2;pointer-events:none;font:700 10px 'Courier New',monospace;color:#70849a}
-#tv-chart-watermark{top:auto;bottom:12px}
 .os-chart-canvas{display:block;width:100%;height:100%;cursor:crosshair;touch-action:none;user-select:none}
-.os-chart-badge{font:900 9px 'Courier New',monospace;letter-spacing:1px;color:#38bdf8;border:1px solid rgba(56,189,248,.35);background:rgba(56,189,248,.08);border-radius:4px;padding:4px 7px}
-.tv-brand-watermark{display:flex;align-items:baseline;gap:9px}.tv-brand-watermark .tv-brand-name{font:900 18px 'Courier New',monospace;letter-spacing:2px;color:rgba(56,189,248,.34);text-shadow:0 0 14px rgba(14,165,233,.12)}.tv-brand-watermark .tv-brand-meta{font:700 9px 'Courier New',monospace;letter-spacing:.5px;color:#647a91}
 .tv-flow-label-layer{position:absolute;inset:0 58px 0 0;z-index:3;pointer-events:none;overflow:hidden}
 .tv-flow-candle-label{position:absolute;z-index:1;transform:translate(-50%,-50%);padding:4px 8px;border:1px solid rgba(148,163,184,.7);border-radius:4px;background:rgba(8,15,25,.94);box-shadow:0 2px 8px rgba(0,0,0,.72),inset 0 0 8px rgba(148,163,184,.08);text-align:center;font:900 10px/1.15 'Courier New',monospace;letter-spacing:.2px;white-space:nowrap}
 .tv-flow-candle-label.bullish{color:#55e6b2;background:rgba(4,45,36,.92);border-color:rgba(45,212,155,.74);box-shadow:0 2px 8px rgba(0,0,0,.72),inset 0 0 9px rgba(52,211,153,.18),0 0 5px rgba(16,185,129,.12)}
@@ -742,6 +739,7 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
           <div class="gex-ratio-stat"><div class="k">BB MID</div><div class="v" id="gexr-mid" style="color:#fbbf24">—</div></div>
           <div class="gex-ratio-stat"><div class="k">BB LOWER</div><div class="v" id="gexr-lower" style="color:#c084fc">—</div></div>
           <div class="gex-ratio-stat"><div class="k">HISTORY</div><div class="v" id="gexr-count">0</div></div>
+          <div class="gex-ratio-stat"><div class="k">LIVE GAMMA FLIP</div><div class="v" id="gex-flip-live" style="color:#38bdf8">—</div><div class="k" id="gex-flip-distance" style="margin-top:4px">WAITING FOR CHAIN</div></div>
         </div>
         <div class="gex-ratio-status" id="gex-ratio-status">Waiting for gamma + open-interest data from the selected option chain…</div>
       </div>
@@ -844,7 +842,7 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
   <div id="tc-chart" class="tc">
     <div class="tv-shell">
       <div class="tv-toolbar">
-        <span class="tv-symbol">SPY</span><span id="tv-live-price" class="tv-live">—</span><span class="os-chart-badge">OPTIONS SWIFT CANVAS</span>
+        <span class="tv-symbol">SPY</span><span id="tv-live-price" class="tv-live">—</span>
         <span class="tv-divider"></span>
         <button class="tv-btn on" data-tf="1" data-onclick="setChartTimeframe(1,this)">1m</button>
         <button class="tv-btn" data-tf="3" data-onclick="setChartTimeframe(3,this)">3m</button>
@@ -897,7 +895,7 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
         <span id="tv-chart-status" class="tv-status">Open chart to load live candles</span>
       </div>
       <div class="tv-chart-window-notice"><div>The live chart is running in its own browser window.<br>The embedded renderer is paused to reduce dashboard lag.</div><div class="tv-window-actions"><button class="tv-btn on" data-onclick="focusChartWindow()">FOCUS CHART WINDOW</button><button class="tv-btn" data-onclick="closeChartWindow()">RETURN CHART HERE</button></div></div>
-      <div class="tv-price-wrap" style="position:relative"><div id="tv-chart-watermark" class="tv-watermark tv-brand-watermark"><span class="tv-brand-name">OPTIONSWIFT</span><span class="tv-brand-meta">SPY · LIVE CANDLES · NEW YORK TIME</span></div><div id="tv-flow-label-layer" class="tv-flow-label-layer" aria-hidden="true"></div>
+      <div class="tv-price-wrap" style="position:relative"><div id="tv-flow-label-layer" class="tv-flow-label-layer" aria-hidden="true"></div>
 <div id="os-ai-panel" class="os-ai-panel os-ai-wait" style="display:none!important">
   <div class="os-ai-direction" style="margin-top:6px;padding-top:6px;border-top:1px solid #31547d;font:800 9px 'Courier New',monospace">
     <div style="color:#7dd3fc;letter-spacing:1px">CANDLE + FLOW DIRECTION · EXPERIMENTAL</div>

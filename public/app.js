@@ -942,6 +942,49 @@ function bsGamma(S,K,T,sigma){
   const d1=(Math.log(S/K)+(0.5*sigma*sigma)*T)/(sigma*Math.sqrt(T));
   return Math.exp(-d1*d1/2)/(S*sigma*Math.sqrt(T)*Math.sqrt(2*Math.PI));
 }
+
+// Convert the selected expiration's 4:00 PM New York close to UTC. This keeps
+// 0DTE gamma sensitive to the actual time remaining and handles DST.
+function gammaExpiryYears(expiration){
+  if(!isValidExpiry(expiration))return 1/(365*24*60);
+  const [year,month,day]=expiration.split("-").map(Number);
+  const noonUtc=new Date(Date.UTC(year,month-1,day,16,0,0));
+  const parts=Object.fromEntries(new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(noonUtc).filter(p=>p.type!=="literal").map(p=>[p.type,p.value]));
+  const representedUtc=Date.UTC(+parts.year,+parts.month-1,+parts.day,+parts.hour,+parts.minute,+parts.second);
+  const nyOffsetMs=representedUtc-noonUtc.getTime();
+  const closeUtc=Date.UTC(year,month-1,day,16,0,0)-nyOffsetMs;
+  return Math.max(1/(365*24*60), (closeUtc-Date.now())/(365*24*60*60*1000));
+}
+
+// Estimate the zero-gamma spot by repricing each contract's gamma over nearby
+// hypothetical SPY prices. Calls are positive and puts negative under the
+// dashboard's dealer-position convention. Linear interpolation refines the
+// nearest sign crossing instead of simply choosing a strike.
+function calculateGammaFlip(calls,puts,spot,expiration=getSelectedExpiry()){
+  const S=Number(spot),contracts=[];
+  if(!Number.isFinite(S)||S<=0)return{price:null,netAtSpot:null,regime:"unavailable",distance:null,updatedAt:Date.now(),source:"gamma × OI"};
+  for(const [rows,sign] of [[calls,1],[puts,-1]])for(const c of rows||[]){
+    const strike=Number(c.details?.strike_price),oi=Number(c.open_interest)||0,iv=Number(c.implied_volatility);
+    if(Number.isFinite(strike)&&strike>0&&oi>0&&Number.isFinite(iv)&&iv>.01&&iv<5)contracts.push({strike,oi,iv,sign});
+  }
+  if(contracts.length<4)return{price:null,netAtSpot:null,regime:"unavailable",distance:null,updatedAt:Date.now(),source:"gamma × OI"};
+  const T=gammaExpiryYears(expiration);
+  const netAt=(testSpot)=>contracts.reduce((sum,c)=>sum+c.sign*bsGamma(testSpot,c.strike,T,c.iv)*c.oi*100*(testSpot*testSpot/100),0);
+  const strikes=contracts.map(c=>c.strike),low=Math.max(Math.min(...strikes),S-30),high=Math.min(Math.max(...strikes),S+30),step=.25;
+  const candidates=[];let prevS=low,prev=netAt(low);
+  for(let test=low+step;test<=high+1e-9;test+=step){
+    const value=netAt(test);
+    if(value===0||prev===0||Math.sign(value)!==Math.sign(prev)){
+      const denom=value-prev;
+      const root=Math.abs(denom)>1e-12?prevS+(0-prev)*(test-prevS)/denom:test;
+      if(Number.isFinite(root))candidates.push(root);
+    }
+    prevS=test;prev=value;
+  }
+  const price=candidates.length?[...candidates].sort((a,b)=>Math.abs(a-S)-Math.abs(b-S))[0]:null;
+  const netAtSpot=netAt(S),regime=netAtSpot>=0?"positive":"negative";
+  return{price:Number.isFinite(price)?+price.toFixed(2):null,netAtSpot,regime,distance:Number.isFinite(price)?+(S-price).toFixed(2):null,updatedAt:Date.now(),source:"re-priced gamma × OI",contracts:contracts.length,range:[low,high]};
+}
 function bsTheta(S,K,T,sigma,isCall){
   if(T<=1e-6) return 0;
   const d1=(Math.log(S/K)+(0.5*sigma*sigma)*T)/(sigma*Math.sqrt(T));
@@ -1656,6 +1699,17 @@ function renderAll(){
       totalPutGEXForRatio += (c.greeks?.gamma??0)*(c.open_interest??0)*100*S2ForRatio;
     });
     updateGexRatioHistogram(totalCallGEXForRatio,totalPutGEXForRatio,cGammaForRatio,Math.abs(pGammaForRatio));
+
+    // Supply/Demand GEX context: expose reachable live per-strike gamma to the chart engine.
+    const sdByStrike={};
+    calls.forEach(c=>{const st=Number(c.details?.strike_price);if(!Number.isFinite(st))return;const g=(c.greeks?.gamma??0)*(c.open_interest??0)*100*S2ForRatio;(sdByStrike[st]??={s:st,cg:0,pg:0}).cg+=g;});
+    puts.forEach(c=>{const st=Number(c.details?.strike_price);if(!Number.isFinite(st))return;const g=(c.greeks?.gamma??0)*(c.open_interest??0)*100*S2ForRatio;(sdByStrike[st]??={s:st,cg:0,pg:0}).pg+=g;});
+    const sdRows=Object.values(sdByStrike),sdNear=sdRows.filter(r=>!spyPrice||Math.abs(r.s-spyPrice)<=20);
+    const sdCallWall=sdNear.reduce((best,r)=>!best||r.cg>best.cg?r:best,null),sdPutWall=sdNear.reduce((best,r)=>!best||r.pg>best.pg?r:best,null);
+    sdGexContext={rows:sdRows,callWall:sdCallWall,putWall:sdPutWall,netGex:totalCallGEXForRatio-totalPutGEXForRatio,updatedAt:Date.now()};
+    gammaFlipState=calculateGammaFlip(calls,puts,spyPrice,getSelectedExpiry());
+    renderGammaFlipState();
+    if(tvBars?.length)refreshSupplyDemandZones();
   }
   return;
 
@@ -2036,8 +2090,6 @@ function renderAll(){
   document.getElementById("gex-cwall").textContent = bigCallWall ? `$${bigCallWall.s} · ${fGEX(bigCallWall.cg)}` : "—";
   document.getElementById("gex-pwall").textContent = bigPutWall  ? `$${bigPutWall.s} · ${fGEX(bigPutWall.pg)}`  : "—";
   document.getElementById("gex-flip").textContent  = flipStrike  ? `$${flipStrike}` : "—";
-  gammaFlipState={price:flipStrike?Number(flipStrike):null,netAtSpot:netGEX,regime:netGEX>=0?"positive":"negative",updatedAt:Date.now()};
-  sdGexContext={rows:gexRows.map(r=>({...r})),callWall:bigCallWall,putWall:bigPutWall,netGex:netGEX,updatedAt:Date.now()};
 
   // ── NET VEX ──────────────────────────────────────────────────────────────────
   // VEX = vega × OI × 100  (vega is per 1% IV change, 100 shares per contract)
@@ -2548,7 +2600,7 @@ window.osShowHammerPatterns=true;
 class OptionsSwiftCanvasChart{
   constructor(container,options={}){
     this.container=container;this.options={...options};this.series=[];this.range=null;this.priceOffset=0;this.priceScaleFactor=1;this.boundsCache=null;this.rangeListeners=new Set();this.pointer=null;this.drag=null;this.editDrag=null;this.frame=null;this.drawings=[];this.drawingPoints=[];this.drawingTool="trend";this.magnetMode=true;this.extendTrend=true;this.drawingMode=false;this.selectedDrawing=null;this.hoverDrawing=null;this.supplyDemandZones=[];this.supplyDemandNoTradeArea=null;this.supplyDemandSignals=[];this.showSupplyDemand=true;this.showVolumeProfile=true;
-    this.canvas=document.createElement("canvas");this.canvas.className="os-chart-canvas";this.canvas.setAttribute("aria-label","Options Swift live SPY chart");container.replaceChildren(this.canvas);this.ctx=this.canvas.getContext("2d",{alpha:false});
+    this.canvas=document.createElement("canvas");this.canvas.className="os-chart-canvas";this.canvas.setAttribute("aria-label","Live SPY chart");container.replaceChildren(this.canvas);this.ctx=this.canvas.getContext("2d",{alpha:false});
     this.timeApi={fitContent:()=>this.fitContent(),getVisibleLogicalRange:()=>this.getVisibleLogicalRange(),setVisibleLogicalRange:r=>this.setVisibleLogicalRange(r),timeToCoordinate:t=>this.timeToCoordinate(t),subscribeVisibleLogicalRangeChange:fn=>this.rangeListeners.add(fn)};
     this.priceApi={applyOptions:()=>{}};
     this._bindInteractions();this.applyOptions({width:options.width||container.clientWidth,height:options.height||container.clientHeight});if(options.handleScroll!==false)window.addEventListener("keydown",e=>{const tag=String(document.activeElement?.tagName||"").toUpperCase();if(["INPUT","SELECT","TEXTAREA"].includes(tag))return;if((e.key==="Delete"||e.key==="Backspace")&&this.selectedDrawing){e.preventDefault();this.deleteDrawing(this.selectedDrawing);}else if(e.key==="Escape"){this.drawingPoints=[];this.selectedDrawing=null;globalThis.updateCustomDrawingControls?.();this.render();}});
@@ -4334,15 +4386,12 @@ function syncTradingChartModeUI(){
     btn.setAttribute("aria-pressed",String(active));
   });
   const isHeikin=tvChartMode==="heikin";
-  const watermark=document.getElementById("tv-chart-watermark");
   const note=document.getElementById("tv-candle-mode-note");
-  const watermarkMeta=watermark?.querySelector(".tv-brand-meta");
-  if(watermarkMeta)watermarkMeta.textContent=`SPY · ${isHeikin?"HEIKIN ASHI":"CANDLES"} · ${DEMO_MODE?"MOCK DATA":"MASSIVE SIP"} · OPTIONS SWIFT CANVAS · NEW YORK TIME`;
   if(note)note.textContent=isHeikin?"Price: Heikin Ashi smoothed candles":"Price: standard OHLC candles";
 }
 function updateTradingChartStatus(){
   const st=document.getElementById("tv-chart-status");
-  if(st&&tvBars.length&&!st.classList.contains("tv-error"))st.textContent=`OPTIONS SWIFT ${DEMO_MODE?"DEMO":"LIVE"} · ${tvBars.length.toLocaleString()} candles · ${tvTimeframe<60?tvTimeframe+"m":"1H"} · ${tvChartMode==="heikin"?"HEIKIN ASHI":"STANDARD"}`;
+  if(st&&tvBars.length&&!st.classList.contains("tv-error"))st.textContent=`${DEMO_MODE?"DEMO":"LIVE"} · ${tvBars.length.toLocaleString()} candles · ${tvTimeframe<60?tvTimeframe+"m":"1H"} · ${tvChartMode==="heikin"?"HEIKIN ASHI":"STANDARD"}`;
 }
 function setChartMode(mode){
   if(mode!=="candles"&&mode!=="heikin")return;
