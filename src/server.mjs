@@ -26,6 +26,7 @@ export function createApplication(config = loadConfig()) {
   const market = new MarketDataService(config);
   const provider = new MassiveProvider(config, hub, market);
   hub.onSubscriptionsChanged(() => provider.syncSubscriptions());
+  hub.setSessionValidator(user => auth.isActive(user));
   const server = http.createServer(createRequestHandler({ config, auth, market, provider, hub }));
   server.requestTimeout = 15_000;
   server.headersTimeout = 20_000;

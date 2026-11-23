@@ -17,6 +17,11 @@ export class SseHub {
     this.heartbeat.unref?.();
   }
 
+  /** Streams whose session has expired or been revoked are closed at the next heartbeat. */
+  setSessionValidator(validator) {
+    this.sessionValidator = validator;
+  }
+
   onSubscriptionsChanged(handler) {
     this.changeHandler = handler;
   }
@@ -134,7 +139,13 @@ export class SseHub {
   }
 
   sendHeartbeats() {
-    for (const client of this.clients) this.enqueue(client, `: heartbeat ${Date.now()}\n\n`);
+    for (const client of [...this.clients]) {
+      if (this.sessionValidator && !this.sessionValidator(client.user)) {
+        this.remove(client);
+        continue;
+      }
+      this.enqueue(client, `: heartbeat ${Date.now()}\n\n`);
+    }
   }
 
   close() {

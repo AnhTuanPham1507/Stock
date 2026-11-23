@@ -15,6 +15,52 @@ try{
 let API_KEY = "server-managed";
 let MASSIVE_KEY = "server-managed";
 
+// ─── website session renewal ──────────────────────────────────────────────────
+// The website (parent page of this iframe) posts a fresh one-time token every 5
+// minutes; it is exchanged at /auth/refresh to extend the 15-minute session.
+// Allowed origins come from a meta tag the server injects (CSP blocks inline JS).
+const WEBSITE_ORIGINS=(document.querySelector('meta[name="phv-website-origins"]')?.content||"").split(/\s+/).filter(Boolean);
+const EMBEDDED_IN_WEBSITE=window.parent!==window;
+let terminalSessionExpired=false;
+async function refreshTerminalSession(token){
+  const response=await fetch("/auth/refresh",{
+    method:"POST",
+    credentials:"same-origin",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({token})
+  });
+  if(response.status!==204)return false;
+  if(terminalSessionExpired){
+    terminalSessionExpired=false;
+    // Session came back after a 401: reload data and reconnect the SSE stream.
+    if(!CHART_WINDOW_MODE&&!DEMO_MODE){fetchAll();reconnectRealtimeStream();}
+  }
+  return true;
+}
+window.addEventListener("message",event=>{
+  if(!WEBSITE_ORIGINS.includes(event.origin)||event.source!==window.parent)return;
+  const data=event.data;
+  if(!data||data.type!=="phv:terminal-token"||typeof data.token!=="string")return;
+  refreshTerminalSession(data.token).catch(error=>console.warn("Session refresh failed",error));
+});
+// Called when the API / SSE answers 401: ask the website for a new token right away.
+function notifyTerminalSessionExpired(){
+  terminalSessionExpired=true;
+  if(!EMBEDDED_IN_WEBSITE)return;
+  // postMessage silently drops messages whose target origin does not match the parent.
+  for(const origin of WEBSITE_ORIGINS){try{window.parent.postMessage({type:"phv:terminal-expired"},origin);}catch(_){}}
+}
+let sessionProbeInFlight=false;
+async function checkTerminalSession(){
+  if(DEMO_MODE||sessionProbeInFlight)return;
+  sessionProbeInFlight=true;
+  try{
+    const response=await fetch("/api/v1/session",{headers:{Accept:"application/json"},credentials:"same-origin"});
+    if(response.status===401)notifyTerminalSessionExpired();
+  }catch(_){}
+  finally{sessionProbeInFlight=false;}
+}
+
 // Inline event attributes were converted to inert data attributes so CSP can
 // block injected scripts. Only this explicit function allowlist can run.
 const UI_ACTIONS={
@@ -1271,6 +1317,7 @@ async function pg(path){
   const query=new URLSearchParams({from:match[1],to:match[2]});
   const r=await fetch(`/api/v1/candles?${query}`,{headers:{Accept:"application/json"},credentials:"same-origin"});
   const body=await r.json().catch(()=>({}));
+  if(r.status===401)notifyTerminalSessionExpired();
   if(!r.ok) throw Object.assign(new Error(body.error||`${r.status} ${r.statusText}`),{status:r.status});
   return body;
 }
@@ -1320,7 +1367,7 @@ async function fetchAll(){
     if(requestId!==chainRequestId) return;
     chain=[];
     if(e.status===403){document.getElementById("plan-box").style.display="block";document.getElementById("mode-badge").className="badge bw";document.getElementById("mode-badge").textContent="OPTIONS PLAN NEEDED";}
-    else if(e.status===401){showErr("Your dashboard session expired. Reopen this feature from the PHP application.");document.getElementById("mode-badge").className="badge be";document.getElementById("mode-badge").textContent="SIGN IN REQUIRED";}
+    else if(e.status===401){notifyTerminalSessionExpired();showErr(EMBEDDED_IN_WEBSITE?"Your terminal session expired. Renewing it with the website…":"Your terminal session expired. Reload the dashboard on the website to continue.");document.getElementById("mode-badge").className="badge be";document.getElementById("mode-badge").textContent="SIGN IN REQUIRED";}
     else{showErr(e.message);}
     setStatus(e.message||"error");
   }
@@ -5339,6 +5386,8 @@ function connectRealtimeStream(){
   });
   stream.addEventListener("resync",()=>fetchAll());
   stream.addEventListener("error",()=>{
+    // A 401 on reconnect closes the EventSource for good; check whether the session expired.
+    if(!DEMO_MODE&&stream.readyState===EventSource.CLOSED)checkTerminalSession();
     wsAlive=false;massiveAlive=false;setSrc("⟳ stream reconnecting…","var(--amber)");
     updateOptWsBadge("⟳ OPT STREAM RECONNECT","rgba(251,191,36,.14)","#fbbf24","rgba(251,191,36,.3)");
   });

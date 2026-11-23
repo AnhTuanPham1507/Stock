@@ -6,7 +6,7 @@ import { errorDetails, log } from "./logger.mjs";
 
 const LOGGED_ROUTES = new Set([
   "/", "/index.html", "/app.js", "/vendor/chart.umd.js", "/favicon.ico", "/healthz", "/readyz",
-  "/auth/exchange", "/api/v1/session", "/api/v1/bootstrap", "/api/v1/candles", "/api/v1/stream"
+  "/auth/refresh", "/api/v1/session", "/api/v1/bootstrap", "/api/v1/candles", "/api/v1/stream"
 ]);
 
 class FixedWindowLimiter {
@@ -28,7 +28,13 @@ class FixedWindowLimiter {
   }
 }
 
-function clientAddress(request) {
+function clientAddress(request, config) {
+  if (config.trustProxy) {
+    // nginx appends $remote_addr last (proxy_add_x_forwarded_for), so the last entry is the real client.
+    const forwarded = String(request.headers["x-forwarded-for"] || "").split(",").map(part => part.trim()).filter(Boolean);
+    if (forwarded.length) return forwarded.at(-1);
+    if (request.headers["x-real-ip"]) return String(request.headers["x-real-ip"]);
+  }
   return request.socket.remoteAddress || "unknown";
 }
 
@@ -53,7 +59,7 @@ function sendText(response, config, status, text, contentType = "text/plain; cha
   response.end(text);
 }
 
-async function readForm(request, maxBytes = 16_384) {
+async function readJson(request, maxBytes = 16_384) {
   let size = 0;
   const chunks = [];
   for await (const chunk of request) {
@@ -61,7 +67,25 @@ async function readForm(request, maxBytes = 16_384) {
     if (size > maxBytes) throw Object.assign(new Error("Request body is too large"), { status: 413 });
     chunks.push(chunk);
   }
-  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  } catch {}
+  throw Object.assign(new Error("Invalid JSON body"), { status: 400 });
+}
+
+function escapeAttribute(value) {
+  return String(value).replace(/[&"<>]/g, char => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;" })[char]);
+}
+
+// The page script reads the allowed website origins from this meta tag (inline scripts are blocked by CSP).
+function serveIndex(response, config) {
+  let html;
+  try { html = fs.readFileSync(path.join(config.publicDir, "index.html"), "utf8"); }
+  catch { sendText(response, config, 503, "Required frontend asset is not installed."); return; }
+  const meta = `<meta name="phv-website-origins" content="${escapeAttribute((config.websiteOrigins || []).join(" "))}"/>`;
+  html = html.replace(/<head>/i, match => `${match}\n${meta}`);
+  sendText(response, config, 200, html, "text/html; charset=utf-8");
 }
 
 function hostIsAllowed(request, config) {
@@ -91,11 +115,11 @@ function unauthorized(response, config, wantsHtml = false) {
     sendJson(response, config, 401, { error: "authentication_required" });
     return;
   }
-  sendText(response, config, 401, "<!doctype html><meta charset=utf-8><title>Sign in required</title><h1>Sign in required</h1><p>Open this feature from the PHP application.</p>", "text/html; charset=utf-8");
+  sendText(response, config, 401, "<!doctype html><meta charset=utf-8><title>Sign in required</title><h1>Sign in required</h1><p>Your session has expired. Reload the dashboard on the website to continue.</p>", "text/html; charset=utf-8");
 }
 
 export function createRequestHandler({ config, auth, market, provider, hub }) {
-  const exchangeLimiter = new FixedWindowLimiter(10, 60_000);
+  const tokenLimiter = new FixedWindowLimiter(30, 60_000);
   let nextRequestId = 0;
 
   return async function requestHandler(request, response) {
@@ -135,37 +159,60 @@ export function createRequestHandler({ config, auth, market, provider, hub }) {
         sendJson(response, config, ready ? 200 : 503, { status: ready ? "ready" : "missing-provider-credentials" });
         return;
       }
-      if (request.method === "POST" && url.pathname === "/auth/exchange") {
-        if (!exchangeLimiter.allow(clientAddress(request))) {
+      if (request.method === "POST" && url.pathname === "/auth/refresh") {
+        if (!tokenLimiter.allow(clientAddress(request, config))) {
           sendJson(response, config, 429, { error: "too_many_attempts" }, { "Retry-After": "60" });
           return;
         }
-        const type = String(request.headers["content-type"] || "").split(";", 1)[0];
-        if (type !== "application/x-www-form-urlencoded") {
-          sendJson(response, config, 415, { error: "form_encoding_required" });
+        // A JSON content type forces a CORS preflight, so other sites cannot post here from a browser.
+        const type = String(request.headers["content-type"] || "").split(";", 1)[0].trim().toLowerCase();
+        if (type !== "application/json") {
+          sendJson(response, config, 415, { error: "json_required" });
           return;
         }
-        const form = await readForm(request);
-        const session = auth.exchange(form.get("ticket") || "", request.headers.origin || "");
-        response.writeHead(303, {
+        const body = await readJson(request);
+        const sessionId = auth.refresh(typeof body.token === "string" ? body.token : "", request);
+        response.writeHead(204, {
           ...createSecurityHeaders(config),
           "Cache-Control": "no-store",
-          "Set-Cookie": auth.cookie(session),
-          "Location": "/"
+          "Set-Cookie": auth.cookie(sessionId)
+        });
+        response.end();
+        return;
+      }
+
+      const wantsHtml = url.pathname === "/" || url.pathname === "/index.html";
+      if (request.method === "GET" && url.searchParams.has("token") && config.authMode === "sso") {
+        if (!tokenLimiter.allow(clientAddress(request, config))) {
+          sendJson(response, config, 429, { error: "too_many_attempts" }, { "Retry-After": "60" });
+          return;
+        }
+        let sessionId;
+        try { sessionId = auth.login(url.searchParams.get("token") || ""); }
+        catch (error) {
+          if (error?.status === 401) { unauthorized(response, config, wantsHtml); return; }
+          throw error;
+        }
+        // Drop the token from the address bar; keep every other parameter (e.g. chartWindow=1).
+        url.searchParams.delete("token");
+        response.writeHead(302, {
+          ...createSecurityHeaders(config),
+          "Cache-Control": "no-store",
+          "Set-Cookie": auth.cookie(sessionId),
+          "Location": `${url.pathname}${url.search}`
         });
         response.end();
         return;
       }
 
       const user = auth.authorize(request);
-      const wantsHtml = url.pathname === "/" || url.pathname === "/index.html";
       if (!user) {
         unauthorized(response, config, wantsHtml);
         return;
       }
 
       if (request.method === "GET" && wantsHtml) {
-        serveFile(response, config, path.join(config.publicDir, "index.html"), "text/html; charset=utf-8", "no-store");
+        serveIndex(response, config);
         return;
       }
       if (request.method === "GET" && url.pathname === "/app.js") {

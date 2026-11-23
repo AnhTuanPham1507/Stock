@@ -10,7 +10,7 @@ This project migrates `Pop Up.html` into a standalone Node.js service. The brows
 - Option-chain and candle REST calls are cached and single-flight, with timeouts and bounded pagination.
 - Browser updates use one authenticated `/api/v1/stream` SSE connection with heartbeats, replay IDs, bounded queues, and slow-client eviction.
 - Option quotes are coalesced into 100 ms batches; trades and SPY ticks are pushed immediately.
-- Production supports a short-lived, one-time HMAC login ticket from the existing PHP server.
+- Production accepts a short-lived, one-time HS256 JWT from the PhoHoaViet website (`?token=`) and keeps a 15-minute server-side session that the website renews from the parent page.
 - The frontend uses no inline JavaScript handlers. Third-party messages are schema-limited before reaching the browser, and the debug console renders them with `textContent`.
 
 ## Chart update from Options Swift HTML
@@ -71,22 +71,27 @@ Use `npm run check:market` to make a small read-only check of the configured key
 ## Production configuration
 
 1. Copy `.env.example` into your deployment secret/configuration system. Do not commit a real `.env` file.
-2. Set `NODE_ENV=production`, `FLOW_AUTH_MODE=sso`, both rotated provider credentials, the PHP and Node origins, and a random SSO secret of at least 32 bytes.
+2. Set `NODE_ENV=production`, `FLOW_AUTH_MODE=sso`, both rotated provider credentials, `WEBSITE_ORIGINS`, `FLOW_PUBLIC_ORIGIN`, and `TERMINAL_SHARED_SECRET` (the same value the website uses, at least 32 bytes).
 3. Run one Node process initially. Multiple workers would duplicate upstream provider connections unless a separate ingestion leader and pub/sub layer are introduced.
 4. Bind Node to `127.0.0.1:3000` and put TLS-enabled Nginx or Caddy in front. An Nginx example is provided at `deploy/nginx-flow.conf`.
-5. Copy the logic in `examples/php/launch-flow.php` into the existing PHP application and link users to it.
+5. Point the website at `TERMINAL_URL=https://terminal.phohoaviet.com`.
 
-The PHP and Node servers must receive exactly the same values for `FLOW_SSO_SHARED_SECRET`, `FLOW_SSO_ISSUER`, and `FLOW_SSO_AUDIENCE`. The secret is dedicated to this handoff; never expose it to JavaScript.
+The secret is dedicated to this handoff; never expose it to JavaScript.
 
-### PHP handoff
+### Website handoff (iframe)
 
-The PHP launcher checks the existing PHP session, creates a 60-second signed ticket, releases the PHP session lock, and submits the ticket by HTTPS POST to Node. Node validates the issuer, audience, origin, expiry, and one-time ID, then issues its own `HttpOnly; Secure; SameSite=Lax` cookie and redirects to the dashboard.
+1. The website embeds `https://terminal.phohoaviet.com/?token=<JWT>`. The token is HS256, `aud=options-terminal`, `sub` = customer ID, `exp` ≈ `iat + 120`, and a one-time `jti`.
+2. Node verifies the algorithm, signature, audience, expiry (30 s clock tolerance) and that the `jti` is unused, creates an in-memory session of `FLOW_SESSION_TTL_SECONDS` (default 900), sets `ot_session` (`HttpOnly; Secure; SameSite=Lax; Max-Age=900`) and redirects 302 to the same URL without `token`.
+3. Every 5 minutes the website posts `{type:"phv:terminal-token", token}` into the iframe. The page accepts it only from `WEBSITE_ORIGINS` and from `window.parent`, and sends it to `POST /auth/refresh`, which extends the session (same `sub`), recreates it if it expired, or answers 401/403.
+4. On a 401 from the API or the SSE stream, the page posts `{type:"phv:terminal-expired"}` to the website to get a new token immediately, then reloads data and reconnects the stream once refresh succeeds.
+5. Open SSE streams are closed at the next heartbeat after their session expires, so a locked or downgraded customer loses access within 15 minutes.
 
-No PHP session cookie, session file, or provider credential is shared with Node.
+Sessions are held in process memory: restarting Node signs everyone out until the website sends the next token or the customer reloads the dashboard.
 
 ## HTTP interface
 
-- `POST /auth/exchange` — exchanges a PHP SSO ticket for the Node session cookie.
+- `GET /?token=<JWT>` — validates a website token, sets `ot_session`, redirects without the token.
+- `POST /auth/refresh` — JSON `{token}`; 204 + renewed cookie, 401 for an invalid/used token, 403 for another customer's token.
 - `GET /api/v1/bootstrap?expiry=YYYY-MM-DD` — cached SPY state and full option-chain snapshot.
 - `GET /api/v1/candles?from=YYYY-MM-DD&to=YYYY-MM-DD` — allowlisted SPY minute candles.
 - `GET /api/v1/stream?expiry=YYYY-MM-DD&range=10` — SSE events (`stock_tick`, `stock_quote`, `option_trade`, `option_quote_batch`, `feed_status`, `resync`).
@@ -104,4 +109,4 @@ The service deliberately has no generic upstream proxy, arbitrary symbol endpoin
 - Request logs record a known route and omit query strings, headers, and bodies. Massive logs omit provider payloads and authentication frames. Error details mask configured credentials and URLs.
 - `MAX_OPTION_CONTRACTS` cannot exceed the provider's 1,000-contract options-quote limit.
 - SSE connections are periodically recycled so expired/revoked sessions are rechecked.
-- For a separate Node hostname, keep the dashboard and all browser APIs on that hostname. PHP should only perform the signed launch handoff—do not make PHP poll Node or proxy every market event.
+- For a separate Node hostname, keep the dashboard and all browser APIs on that hostname. The website should only issue signed tokens—do not make it poll Node or proxy every market event.

@@ -31,6 +31,18 @@ function url(env, name, fallback) {
   return parsed.toString().replace(/\/$/, "");
 }
 
+function origins(env, name) {
+  const raw = env[name] || "";
+  return String(raw).split(/[\s,]+/).filter(Boolean).map(value => {
+    let parsed;
+    try { parsed = new URL(value); } catch { throw new Error(`${name} contains an invalid origin: ${value}`); }
+    if (!["https:", "http:"].includes(parsed.protocol) || parsed.origin !== value.replace(/\/$/, "")) {
+      throw new Error(`${name} must list origins only (scheme://host[:port]): ${value}`);
+    }
+    return parsed.origin;
+  });
+}
+
 export function loadConfig(env = process.env) {
   const production = (env.NODE_ENV || "development") === "production";
   const authMode = (env.FLOW_AUTH_MODE || (production ? "sso" : "none")).toLowerCase();
@@ -40,9 +52,9 @@ export function loadConfig(env = process.env) {
   if (production && authMode !== "sso") {
     throw new Error("Production requires FLOW_AUTH_MODE=sso");
   }
-  const ssoSecret = env.FLOW_SSO_SHARED_SECRET || "";
+  const ssoSecret = env.TERMINAL_SHARED_SECRET || "";
   if (authMode === "sso" && Buffer.byteLength(ssoSecret) < 32) {
-    throw new Error("FLOW_SSO_SHARED_SECRET must contain at least 32 bytes in sso mode");
+    throw new Error("TERMINAL_SHARED_SECRET must contain at least 32 bytes in sso mode");
   }
 
   return Object.freeze({
@@ -53,13 +65,17 @@ export function loadConfig(env = process.env) {
     port: integer(env, "PORT", 3000, 1, 65535),
     production,
     publicOrigin: env.FLOW_PUBLIC_ORIGIN || "",
-    phpOrigin: env.PHP_APP_ORIGIN || "",
+    // Websites allowed to embed the terminal (CSP frame-ancestors) and to send refresh tokens by postMessage.
+    websiteOrigins: origins(env, "WEBSITE_ORIGINS"),
     authMode,
     ssoSecret,
-    ssoIssuer: env.FLOW_SSO_ISSUER || "php-app",
-    ssoAudience: env.FLOW_SSO_AUDIENCE || "spy-flow",
-    sessionTtlSeconds: integer(env, "FLOW_SESSION_TTL_SECONDS", 3600, 300, 86400),
+    // Optional: when set, the token's iss must match exactly (e.g. https://phohoaviet.com).
+    ssoIssuer: env.TERMINAL_TOKEN_ISSUER || "",
+    ssoAudience: env.TERMINAL_TOKEN_AUDIENCE || "options-terminal",
+    sessionTtlSeconds: integer(env, "FLOW_SESSION_TTL_SECONDS", 900, 60, 86400),
     secureCookies: bool(env, "FLOW_SECURE_COOKIES", production),
+    // Behind nginx: take the client IP from X-Forwarded-For (for rate limiting).
+    trustProxy: bool(env, "FLOW_TRUST_PROXY", production),
     stocksApiKey: env.MASSIVE_STOCKS_API_KEY || "",
     optionsApiKey: env.MASSIVE_OPTIONS_API_KEY || env.MASSIVE_STOCKS_API_KEY || "",
     restBaseUrl: url(env, "MASSIVE_REST_BASE_URL", "https://api.massive.com"),

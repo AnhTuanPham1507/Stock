@@ -20,7 +20,7 @@ export function errorDetails(error, config = {}, { includeStack = true } = {}) {
   if (!(error instanceof Error)) return { type: typeof error };
   const secrets = [
     config.stocksApiKey, config.optionsApiKey, config.ssoSecret,
-    process.env.MASSIVE_STOCKS_API_KEY, process.env.MASSIVE_OPTIONS_API_KEY, process.env.FLOW_SSO_SHARED_SECRET
+    process.env.MASSIVE_STOCKS_API_KEY, process.env.MASSIVE_OPTIONS_API_KEY, process.env.TERMINAL_SHARED_SECRET
   ];
   const describe = value => ({
     name: redact(value.name, secrets),

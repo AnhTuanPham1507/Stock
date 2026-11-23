@@ -1,38 +1,129 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import http from "node:http";
 import test from "node:test";
-import { AuthService, signToken } from "../src/security.mjs";
+import { loadConfig } from "../src/config.mjs";
+import { AuthService, signJwt, createSecurityHeaders } from "../src/security.mjs";
+import { createRequestHandler } from "../src/app.mjs";
 
-function config() {
-  return {
-    authMode: "sso",
-    ssoSecret: "test-secret-with-at-least-thirty-two-bytes",
-    ssoIssuer: "php-app",
-    ssoAudience: "spy-flow",
-    phpOrigin: "https://app.example.test",
-    sessionTtlSeconds: 3600,
-    secureCookies: true
-  };
+const SECRET = "test-secret-with-at-least-thirty-two-bytes";
+
+function ssoConfig() {
+  return loadConfig({
+    NODE_ENV: "development",
+    FLOW_AUTH_MODE: "sso",
+    TERMINAL_SHARED_SECRET: SECRET,
+    WEBSITE_ORIGINS: "https://phohoaviet.com https://www.phohoaviet.com",
+    FLOW_SECURE_COOKIES: "true"
+  });
 }
 
-test("SSO exchange creates an authenticated session and rejects replay", () => {
-  const auth = new AuthService(config());
+function token(overrides = {}, secret = SECRET) {
   const now = Math.floor(Date.now() / 1000);
-  const ticket = signToken({
-    iss: "php-app", aud: "spy-flow", sub: "user-42", roles: ["member"],
-    iat: now, exp: now + 60, jti: "unique-ticket-identifier-42"
-  }, config().ssoSecret);
-  const session = auth.exchange(ticket, "https://app.example.test");
-  const request = { headers: { cookie: `flow_session=${encodeURIComponent(session)}` } };
-  assert.deepEqual(auth.authorize(request), { sub: "user-42", roles: ["member"] });
-  assert.throws(() => auth.exchange(ticket, "https://app.example.test"), /already been used/);
+  return signJwt({
+    iss: "https://phohoaviet.com", aud: "options-terminal", sub: "42",
+    iat: now, exp: now + 120, jti: crypto.randomUUID(), ...overrides
+  }, secret);
+}
+
+function cookieRequest(id) {
+  return { headers: { cookie: id ? `ot_session=${encodeURIComponent(id)}` : "" } };
+}
+
+test("login creates a 15-minute session and rejects replayed jti", () => {
+  const auth = new AuthService(ssoConfig());
+  const jwt = token();
+  const id = auth.login(jwt);
+  assert.equal(auth.authorize(cookieRequest(id)).sub, "42");
+  assert.match(auth.cookie(id), /^ot_session=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=900$/);
+  assert.throws(() => auth.login(jwt), /already been used/);
 });
 
-test("SSO exchange rejects an unexpected PHP origin", () => {
-  const auth = new AuthService(config());
+test("rejects wrong algorithm, signature, audience and expired tokens", () => {
+  const auth = new AuthService(ssoConfig());
+  const none = `${Buffer.from('{"alg":"none","typ":"JWT"}').toString("base64url")}.${token().split(".")[1]}.`;
+  assert.throws(() => auth.login(none), /Invalid token/);
+  const [h, p, s] = token().split(".");
+  const hs512Header = Buffer.from('{"alg":"HS512","typ":"JWT"}').toString("base64url");
+  assert.throws(() => auth.login(`${hs512Header}.${p}.${s}`), /Invalid token/);
+  assert.throws(() => auth.login(token({}, "another-secret-with-at-least-thirty-two-bytes")), /Invalid token/);
+  assert.throws(() => auth.login(token({ aud: "other" })), /Invalid token/);
   const now = Math.floor(Date.now() / 1000);
-  const ticket = signToken({
-    iss: "php-app", aud: "spy-flow", sub: "user-42",
-    iat: now, exp: now + 60, jti: "unique-ticket-identifier-43"
-  }, config().ssoSecret);
-  assert.throws(() => auth.exchange(ticket, "https://evil.example"), /Untrusted login origin/);
+  assert.throws(() => auth.login(token({ iat: now - 300, exp: now - 60 })), /Expired/);
+  // Within the 30 s clock tolerance.
+  assert.ok(auth.login(token({ iat: now - 130, exp: now - 10 })));
+  assert.ok(h);
 });
+
+test("refresh extends the same customer's session, rejects another customer, recreates expired sessions", () => {
+  const auth = new AuthService(ssoConfig());
+  const id = auth.login(token());
+  const session = auth.sessions.get(id);
+  session.expiresAt = Date.now() + 1000;
+  assert.equal(auth.refresh(token(), cookieRequest(id)), id);
+  assert.ok(session.expiresAt > Date.now() + 899_000);
+
+  assert.throws(() => auth.refresh(token({ sub: "99" }), cookieRequest(id)), error => error.status === 403);
+  const used = token();
+  auth.refresh(used, cookieRequest(id));
+  assert.throws(() => auth.refresh(used, cookieRequest(id)), error => error.status === 401);
+
+  session.expiresAt = Date.now() - 1;
+  assert.equal(auth.authorize(cookieRequest(id)), null);
+  assert.equal(auth.isActive({ sessionId: id }), false);
+  const fresh = auth.refresh(token(), cookieRequest(id));
+  assert.notEqual(fresh, id);
+  assert.equal(auth.authorize(cookieRequest(fresh)).sub, "42");
+});
+
+test("frame-ancestors lists the website origins", () => {
+  assert.match(createSecurityHeaders(ssoConfig())["Content-Security-Policy"],
+    /frame-ancestors 'self' https:\/\/phohoaviet\.com https:\/\/www\.phohoaviet\.com$/);
+});
+
+async function withServer(run) {
+  const config = ssoConfig();
+  const auth = new AuthService(config);
+  const market = { getBootstrap: async expiry => ({ expiry, chain: [] }), getCandles: async () => ({ results: [] }) };
+  const provider = { status: {}, syncSubscriptions() {} };
+  const server = http.createServer(createRequestHandler({ config, auth, market, provider, hub: {} }));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  try { await run(`http://127.0.0.1:${server.address().port}`); }
+  finally { await new Promise(resolve => server.close(resolve)); }
+}
+
+test("HTTP: token login redirects without token, cookie unlocks the page, refresh returns 204", () => withServer(async base => {
+  assert.equal((await fetch(`${base}/`)).status, 401);
+  assert.equal((await fetch(`${base}/app.js`)).status, 401);
+
+  const jwt = token();
+  const login = await fetch(`${base}/?chartWindow=1&token=${jwt}`, { redirect: "manual" });
+  assert.equal(login.status, 302);
+  assert.equal(login.headers.get("location"), "/?chartWindow=1");
+  const cookie = login.headers.get("set-cookie").split(";", 1)[0];
+  assert.match(login.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Lax; Max-Age=900/);
+
+  const replay = await fetch(`${base}/?token=${jwt}`, { redirect: "manual" });
+  assert.equal(replay.status, 401);
+
+  const page = await fetch(`${base}/`, { headers: { cookie } });
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /<meta name="phv-website-origins" content="https:\/\/phohoaviet\.com https:\/\/www\.phohoaviet\.com"\/>/);
+
+  const refresh = await fetch(`${base}/auth/refresh`, {
+    method: "POST", headers: { cookie, "Content-Type": "application/json" }, body: JSON.stringify({ token: token() })
+  });
+  assert.equal(refresh.status, 204);
+  assert.match(refresh.headers.get("set-cookie"), /^ot_session=/);
+
+  const other = await fetch(`${base}/auth/refresh`, {
+    method: "POST", headers: { cookie, "Content-Type": "application/json" }, body: JSON.stringify({ token: token({ sub: "7" }) })
+  });
+  assert.equal(other.status, 403);
+
+  const bad = await fetch(`${base}/auth/refresh`, {
+    method: "POST", headers: { cookie, "Content-Type": "application/json" }, body: JSON.stringify({ token: "garbage" })
+  });
+  assert.equal(bad.status, 401);
+  assert.equal((await fetch(`${base}/`, { headers: { cookie } })).status, 200);
+}));
