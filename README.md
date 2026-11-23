@@ -73,7 +73,7 @@ Use `npm run check:market` to make a small read-only check of the configured key
 1. Copy `.env.example` into your deployment secret/configuration system. Do not commit a real `.env` file.
 2. Set `NODE_ENV=production`, `FLOW_AUTH_MODE=sso`, both rotated provider credentials, `WEBSITE_ORIGINS`, `FLOW_PUBLIC_ORIGIN`, and `TERMINAL_SHARED_SECRET` (the same value the website uses, at least 32 bytes).
 3. Run one Node process initially. Multiple workers would duplicate upstream provider connections unless a separate ingestion leader and pub/sub layer are introduced.
-4. Bind Node to `127.0.0.1:3000` and put TLS-enabled Nginx or Caddy in front. An Nginx example is provided at `deploy/nginx-flow.conf`.
+4. Bind Node to `127.0.0.1:3000` and put Nginx with HTTPS in front, using `deploy/nginx-flow.conf`. It starts on port 80; the install commands at the top of the file copy it into `/etc/nginx` and run certbot, which adds HTTPS and renews the certificate. Ports 80 and 443 must be open.
 5. Point the website at `TERMINAL_URL=https://terminal.phohoaviet.com`.
 
 The secret is dedicated to this handoff; never expose it to JavaScript.
