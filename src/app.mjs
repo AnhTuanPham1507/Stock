@@ -110,6 +110,37 @@ function serveFile(response, config, filePath, contentType, cacheControl) {
   fs.createReadStream(filePath).pipe(response);
 }
 
+/**
+ * Section 4c: the terminal may only be viewed inside the website iframe (or a popup opened
+ * from the terminal itself). Uses the browser-controlled Sec-Fetch-* headers, which page
+ * JavaScript cannot forge. Browsers that send no Sec-Fetch-* headers are let through.
+ * Returns "api" or "page" when the request must be refused with 403, otherwise null.
+ */
+function fetchMetadataViolation(request, pathname) {
+  const site = request.headers["sec-fetch-site"];
+  const dest = request.headers["sec-fetch-dest"];
+  const mode = request.headers["sec-fetch-mode"];
+  if (pathname.startsWith("/api/") || pathname === "/auth/refresh") {
+    return site && site !== "same-origin" ? "api" : null;
+  }
+  if (mode !== "navigate" || !dest) return null;              // static files, or older browsers
+  if (dest === "iframe") return null;                         // embedded in the website (frame-ancestors limits who)
+  if (dest === "document" && site === "same-origin") return null; // popup opened from inside the terminal
+  return "page";                                              // address bar, bookmark, new tab, link from another site
+}
+
+function outsideWebsite(response, config, kind) {
+  if (kind === "api") {
+    sendJson(response, config, 403, { error: "forbidden" });
+    return;
+  }
+  const home = config.websiteOrigins?.[0];
+  const link = home
+    ? `<a href="${escapeAttribute(`${home}/dashboard`)}" target="_top">${escapeAttribute(new URL(home).host)}</a>`
+    : "the website";
+  sendText(response, config, 403, `<!doctype html><meta charset=utf-8><title>Open from the website</title><p style="font-family:sans-serif">Please open the terminal from ${link}.</p>`, "text/html; charset=utf-8");
+}
+
 function unauthorized(response, config, wantsHtml = false) {
   if (!wantsHtml) {
     sendJson(response, config, 401, { error: "authentication_required" });
@@ -159,6 +190,15 @@ export function createRequestHandler({ config, auth, market, provider, hub }) {
         sendJson(response, config, ready ? 200 : 503, { status: ready ? "ready" : "missing-provider-credentials" });
         return;
       }
+      // Runs before any token / cookie check. Local development (auth "none") is not restricted.
+      if (config.authMode === "sso") {
+        const violation = fetchMetadataViolation(request, url.pathname);
+        if (violation) {
+          outsideWebsite(response, config, violation);
+          return;
+        }
+      }
+
       if (request.method === "POST" && url.pathname === "/auth/refresh") {
         if (!tokenLimiter.allow(clientAddress(request, config))) {
           sendJson(response, config, 429, { error: "too_many_attempts" }, { "Retry-After": "60" });

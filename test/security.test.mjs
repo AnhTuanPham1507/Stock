@@ -127,3 +127,49 @@ test("HTTP: token login redirects without token, cookie unlocks the page, refres
   assert.equal(bad.status, 401);
   assert.equal((await fetch(`${base}/`, { headers: { cookie } })).status, 200);
 }));
+
+const navigate = (dest, site) => ({ "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": dest, "Sec-Fetch-Site": site });
+
+// Node's fetch() overwrites Sec-Fetch-Mode, so this test sends raw requests.
+function raw(base, path, { method = "GET", headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const request = http.request(`${base}${path}`, { method, headers }, response => {
+      let text = "";
+      response.setEncoding("utf8");
+      response.on("data", chunk => { text += chunk; });
+      response.on("end", () => resolve({ status: response.statusCode, headers: response.headers, text }));
+    });
+    request.on("error", reject);
+    request.end(body);
+  });
+}
+
+test("HTTP: terminal pages open only inside the website iframe or a same-origin popup (4c)", () => withServer(async base => {
+  const login = await raw(base, `/?token=${token()}`, { headers: navigate("iframe", "cross-site") });
+  assert.equal(login.status, 302);
+  const cookie = login.headers["set-cookie"][0].split(";", 1)[0];
+
+  assert.equal((await raw(base, "/", { headers: { cookie, ...navigate("iframe", "cross-site") } })).status, 200);
+  assert.equal((await raw(base, "/?chartWindow=1", { headers: { cookie, ...navigate("document", "same-origin") } })).status, 200);
+  // Old browsers without Sec-Fetch-* are allowed.
+  assert.equal((await raw(base, "/", { headers: { cookie } })).status, 200);
+
+  for (const site of ["none", "cross-site", "same-site"]) {
+    const blocked = await raw(base, "/", { headers: { cookie, ...navigate("document", site) } });
+    assert.equal(blocked.status, 403, site);
+    assert.match(blocked.text, /href="https:\/\/phohoaviet\.com\/dashboard" target="_top"/);
+  }
+  // Pasting a token link in a new tab is refused before the token is consumed.
+  assert.equal((await raw(base, `/?token=${token()}`, { headers: navigate("document", "none") })).status, 403);
+
+  assert.equal((await raw(base, "/api/v1/session", { headers: { cookie, "Sec-Fetch-Site": "same-origin" } })).status, 200);
+  assert.equal((await raw(base, "/api/v1/session", { headers: { cookie, "Sec-Fetch-Site": "same-site" } })).status, 403);
+  const refresh = await raw(base, "/auth/refresh", {
+    method: "POST", headers: { cookie, "Content-Type": "application/json", "Sec-Fetch-Site": "cross-site" },
+    body: JSON.stringify({ token: token() })
+  });
+  assert.equal(refresh.status, 403);
+  // Static assets are not navigations and keep working.
+  const script = await raw(base, "/app.js", { headers: { cookie, "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script", "Sec-Fetch-Site": "same-origin" } });
+  assert.equal(script.status, 200);
+}));

@@ -85,6 +85,7 @@ The secret is dedicated to this handoff; never expose it to JavaScript.
 3. Every 5 minutes the website posts `{type:"phv:terminal-token", token}` into the iframe. The page accepts it only from `WEBSITE_ORIGINS` and from `window.parent`, and sends it to `POST /auth/refresh`, which extends the session (same `sub`), recreates it if it expired, or answers 401/403.
 4. On a 401 from the API or the SSE stream, the page posts `{type:"phv:terminal-expired"}` to the website to get a new token immediately, then reloads data and reconnects the stream once refresh succeeds.
 5. Open SSE streams are closed at the next heartbeat after their session expires, so a locked or downgraded customer loses access within 15 minutes.
+6. The terminal can only be viewed inside the website. Before any token or cookie check, page navigations are allowed only with `Sec-Fetch-Dest: iframe` (the website embed) or `Sec-Fetch-Dest: document` + `Sec-Fetch-Site: same-origin` (Chart/Premium popups). Pasting the link into a new tab, a bookmark or a link from another site gets 403 with a link back to the website. `/api/*` and `/auth/refresh` return 403 when `Sec-Fetch-Site` is present and not `same-origin`. Browsers that send no `Sec-Fetch-*` headers (Safari < 16.4) are allowed. Pressing F5 inside a popup may be refused; reopen the popup from the terminal. This stops sharing links, not someone copying the cookie out of DevTools.
 
 Sessions are held in process memory: restarting Node signs everyone out until the website sends the next token or the customer reloads the dashboard.
 
