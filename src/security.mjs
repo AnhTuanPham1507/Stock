@@ -176,7 +176,10 @@ export function createSecurityHeaders(config, contentType = "") {
   const frameAncestors = origins.length ? `'self' ${origins.join(" ")}` : "'none'";
   const headers = {
     "Content-Security-Policy": `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors ${frameAncestors}`,
-    "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+    // Must stay unsafe-none: the Chart popup is a top-level terminal page whose opener lives inside
+    // the website's iframe. Any stricter value puts the popup in a new browsing-context group, so
+    // window.opener becomes null and the popup runs a second, independent chart (double load, lag).
+    "Cross-Origin-Opener-Policy": "unsafe-none",
     "Cross-Origin-Resource-Policy": "same-origin",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
     "Referrer-Policy": "no-referrer",

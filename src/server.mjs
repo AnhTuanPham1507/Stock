@@ -83,7 +83,10 @@ function exitWithError(event, error) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Under `pm2 start src/server.mjs`, argv[1] is pm2's own container script; pm2 exposes the
+// real script path as pm_exec_path. Without this check the server never starts under pm2.
+const entryScript = process.env.pm_exec_path || process.argv[1];
+if (entryScript && path.resolve(entryScript) === fileURLToPath(import.meta.url)) {
   process.on("uncaughtException", error => exitWithError("process.uncaught_exception", error));
   process.on("unhandledRejection", error => exitWithError("process.unhandled_rejection", error));
   main().catch(error => exitWithError("server.startup_failed", error));

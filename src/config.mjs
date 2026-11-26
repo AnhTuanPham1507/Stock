@@ -84,6 +84,9 @@ export function loadConfig(env = process.env) {
     massiveWsLogs: bool(env, "MASSIVE_WS_LOGS", false),
     upstreamTimeoutMs: integer(env, "UPSTREAM_TIMEOUT_MS", 10000, 1000, 60000),
     restCacheMs: integer(env, "REST_CACHE_MS", 2500, 250, 60000),
+    // Serialized /api/v1/bootstrap and /api/v1/candles bodies shared by every signed-in client
+    // (each request is still authorized first). 0 disables.
+    apiResponseCacheMs: integer(env, "API_RESPONSE_CACHE_MS", 2000, 0, 10000),
     maxSseClients: integer(env, "MAX_SSE_CLIENTS", 100, 1, 10000),
     maxSseClientsPerUser: integer(env, "MAX_SSE_CLIENTS_PER_USER", 3, 1, 20),
     maxOptionContracts: integer(env, "MAX_OPTION_CONTRACTS", 1000, 1, 1000),

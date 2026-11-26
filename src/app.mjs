@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
+import zlib from "node:zlib";
 import { createSecurityHeaders } from "./security.mjs";
 import { isValidExpiry, isValidDate, UpstreamError } from "./massive.mjs";
 import { errorDetails, log } from "./logger.mjs";
@@ -26,6 +28,79 @@ class FixedWindowLimiter {
     current.count++;
     return current.count <= this.limit;
   }
+}
+
+const gzipAsync = promisify(zlib.gzip);
+const GZIP_MIN_BYTES = 1024;
+
+/**
+ * Micro-cache for JSON bodies that are identical for every client (bootstrap, candles).
+ * Every dashboard polls bootstrap every 3 s; without this each poll re-serializes (and the
+ * proxy re-sends uncompressed) the full option chain. Concurrent misses share one build
+ * (single-flight), failures are never cached, and the gzip copy is made once per entry.
+ */
+class SharedResponseCache {
+  constructor(ttlMs, maxEntries = 32) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+    this.entries = new Map();
+    this.inflight = new Map();
+  }
+
+  /** Resolves to { entry, status } where status is HIT, MISS or BYPASS. */
+  async get(key, build) {
+    if (this.ttlMs <= 0) return { entry: this.createEntry(await build(), 0), status: "BYPASS" };
+    const hit = this.entries.get(key);
+    if (hit && hit.expiresAt > Date.now()) return { entry: hit, status: "HIT" };
+    const waiting = this.inflight.get(key);
+    if (waiting) return { entry: await waiting, status: "HIT" };
+    const pending = build().then(payload => {
+      const entry = this.createEntry(payload, this.ttlMs);
+      this.store(key, entry);
+      return entry;
+    }).finally(() => this.inflight.delete(key));
+    this.inflight.set(key, pending);
+    return { entry: await pending, status: "MISS" };
+  }
+
+  createEntry(payload, ttlMs) {
+    return { body: Buffer.from(JSON.stringify(payload)), expiresAt: Date.now() + ttlMs, gzip: null };
+  }
+
+  store(key, entry) {
+    const now = Date.now();
+    for (const [existingKey, existing] of this.entries) if (existing.expiresAt <= now) this.entries.delete(existingKey);
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    while (this.entries.size > this.maxEntries) this.entries.delete(this.entries.keys().next().value);
+  }
+}
+
+function acceptsGzip(request) {
+  return String(request.headers["accept-encoding"] || "").split(",").some(part => {
+    const [coding, ...params] = part.trim().toLowerCase().split(";");
+    if (coding !== "gzip") return false;
+    const q = params.map(p => p.trim()).find(p => p.startsWith("q="));
+    return !q || Number(q.slice(2)) > 0;
+  });
+}
+
+async function sendCachedJson(request, response, config, { entry, status }) {
+  let body = entry.body;
+  const headers = {
+    ...createSecurityHeaders(config, "application/json; charset=utf-8"),
+    "Cache-Control": "no-store",
+    "Vary": "Accept-Encoding",
+    "X-App-Cache": status
+  };
+  if (body.length >= GZIP_MIN_BYTES && acceptsGzip(request)) {
+    entry.gzip ??= gzipAsync(body, { level: 6 });
+    body = await entry.gzip;
+    headers["Content-Encoding"] = "gzip";
+  }
+  headers["Content-Length"] = body.length;
+  response.writeHead(200, headers);
+  response.end(body);
 }
 
 function clientAddress(request, config) {
@@ -151,6 +226,7 @@ function unauthorized(response, config, wantsHtml = false) {
 
 export function createRequestHandler({ config, auth, market, provider, hub }) {
   const tokenLimiter = new FixedWindowLimiter(30, 60_000);
+  const responseCache = new SharedResponseCache(config.apiResponseCacheMs ?? 0);
   let nextRequestId = 0;
 
   return async function requestHandler(request, response) {
@@ -278,9 +354,13 @@ export function createRequestHandler({ config, auth, market, provider, hub }) {
           sendJson(response, config, 400, { error: "invalid_expiry" });
           return;
         }
-        const payload = await market.getBootstrap(expiry);
-        provider.syncSubscriptions();
-        sendJson(response, config, 200, payload);
+        // Same body for every customer (no per-user fields); auth.authorize() above already ran.
+        const cached = await responseCache.get(`bootstrap:${expiry}`, async () => {
+          const payload = await market.getBootstrap(expiry);
+          provider.syncSubscriptions();   // a freshly loaded chain may change the contracts to stream
+          return payload;
+        });
+        await sendCachedJson(request, response, config, cached);
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/v1/candles") {
@@ -290,8 +370,8 @@ export function createRequestHandler({ config, auth, market, provider, hub }) {
           sendJson(response, config, 400, { error: "invalid_date_range" });
           return;
         }
-        const payload = await market.getCandles(from, to);
-        sendJson(response, config, 200, payload);
+        const cached = await responseCache.get(`candles:${from}:${to}`, () => market.getCandles(from, to));
+        await sendCachedJson(request, response, config, cached);
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/v1/stream") {
