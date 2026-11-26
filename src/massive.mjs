@@ -226,8 +226,11 @@ export class MarketDataService {
     return this.cached("stock-snapshot", this.config.restCacheMs, async () => {
       const payload = await this.requestJson("/v2/snapshot/locale/us/markets/stocks/tickers/SPY", this.config.stocksApiKey, "stock_snapshot");
       const ticker = payload?.ticker || {};
-      const price = ticker?.day?.c ?? ticker?.lastTrade?.p ?? ticker?.min?.c;
+      // Before the open and on market holidays the snapshot's day bar is all zeros, so "??" would keep 0
+      // and SPY would show nothing. Take the first positive price, ending with the previous close.
       const previousClose = ticker?.prevDay?.c;
+      const price = [ticker?.day?.c, ticker?.lastTrade?.p, ticker?.min?.c, previousClose]
+        .find(value => finite(value, { min: 0.0001, max: 1_000_000 }) != null);
       this.updateStock(price, "rest", Date.now(), previousClose);
       return this.currentStock;
     });

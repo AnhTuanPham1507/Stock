@@ -35,6 +35,14 @@ test("an Options access denial preserves a working Stocks bootstrap", async () =
   assert.equal(result.optionsError.status, 403);
 });
 
+test("a zeroed pre-market / holiday day bar falls back to the previous close", async () => {
+  const market = new MarketDataService({ restCacheMs: 2500 });
+  market.requestJson = async () => ({ ticker: { day: { c: 0 }, lastTrade: { p: 0 }, min: { c: 0 }, prevDay: { c: 598.12 } } });
+  const stock = await market.getStockSnapshot();
+  assert.equal(stock.price, 598.12);
+  assert.equal(stock.previousClose, 598.12);
+});
+
 test("simultaneous Stocks and Options failures remain visible", async () => {
   const market = new MarketDataService({});
   market.getStockSnapshot = async () => { throw new UpstreamError("Stocks connection failed", 502); };
