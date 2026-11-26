@@ -83,10 +83,20 @@ function exitWithError(event, error) {
   }
 }
 
-// Under `pm2 start src/server.mjs`, argv[1] is pm2's own container script; pm2 exposes the
-// real script path as pm_exec_path. Without this check the server never starts under pm2.
-const entryScript = process.env.pm_exec_path || process.argv[1];
-if (entryScript && path.resolve(entryScript) === fileURLToPath(import.meta.url)) {
+// Start when this file is the entry point. Check argv[1] (node src/server.mjs, npm start, systemd,
+// Docker) AND pm2's pm_exec_path (`pm2 start src/server.mjs`, where argv[1] is pm2's container).
+// pm_exec_path must not replace argv[1]: under `pm2 start npm -- start` it is npm's path, is
+// inherited by this child process, and would stop the server from ever listening (nginx 502).
+function isEntryScript(candidate) {
+  if (!candidate) return false;
+  try {
+    return path.resolve(candidate) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryScript(process.argv[1]) || isEntryScript(process.env.pm_exec_path)) {
   process.on("uncaughtException", error => exitWithError("process.uncaught_exception", error));
   process.on("unhandledRejection", error => exitWithError("process.unhandled_rejection", error));
   main().catch(error => exitWithError("server.startup_failed", error));
