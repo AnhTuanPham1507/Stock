@@ -130,9 +130,9 @@ let wsDebugLog = [];                // last 20 frames for debug view
 let ctFilter  = "all", sortField = "time";
 let tapePremiumMin = +(localStorage.getItem("tape_premium_min") || 0);
 let tapeViewMode = localStorage.getItem("tape_view_mode") || "grouped";
-const TAPE_RAW_MAX = 20000;
+const TAPE_RAW_MAX = 40000;
 const TAPE_PERSIST_MAX = 6000;
-const TAPE_RETENTION_MS = 30 * 60 * 1000;
+const TAPE_RETENTION_MS = 60 * 60 * 1000; // flow tape giữ 60 phút (giống bản HTML của khách)
 const TAPE_CLEANUP_INTERVAL_MS = 5000;
 const TAPE_STORE_KEY_PREFIX = dataKey("options_swift_flow_tape_v2");
 let tapeStatusFilter = localStorage.getItem("tape_status_filter") || "all";
@@ -219,7 +219,7 @@ const PRESSURE_FILTER_LEVELS = new Set([0,75000,100000,150000,200000,300000,4000
 let pressureMinPremium = +(localStorage.getItem("spy_pressure_min_premium") ?? 100000);
 if(!PRESSURE_FILTER_LEVELS.has(pressureMinPremium)) pressureMinPremium = 100000;
 const PRESSURE_WINDOW_MS = 30 * 60 * 1000;
-const PRESSURE_RETENTION_MS = 35 * 60 * 1000;
+const PRESSURE_RETENTION_MS = 65 * 60 * 1000;
 const PRESSURE_MEMORY_MAX = 20000;
 const PRESSURE_STORE_MAX = 2500;
 const PRESSURE_RENDER_MAX = 200;
@@ -546,7 +546,7 @@ function expireFlowTape(render=true){
     renderFlowTape();
   }else{
     const count=document.getElementById("rct");
-    if(count) count.textContent=`${tapePrints.length} prints · rolling 30 min`;
+    if(count) count.textContent=`${tapePrints.length} prints · rolling 60 min`;
   }
   if(document.getElementById("tc-chart")?.classList.contains("on")) scheduleFlowCandleLabels();
   return removed;
@@ -2431,7 +2431,7 @@ function getRollingGroupedTapeOrders(){
 
   // The raw WebSocket buffer is intentionally capped for performance. Merge
   // qualifying orders already captured by the chart archive back into the
-  // Large Orders tape so the raw cap can never shorten the rolling 30 minutes.
+  // Large Orders tape so the raw cap can never shorten the rolling 60 minutes.
   let recovered=0;
   for(const raw of chartFlowOrders){
     const order=normalizeChartFlowOrder(raw);
@@ -2564,11 +2564,11 @@ function renderFlowTape(){
   if(wEl) wEl.textContent=whales?`🐋 ${whales} whale order${whales>1?"s":""}`:"";
   const rangeStr=wsRangeDollars===0?"ALL":`±$${wsRangeDollars}`;
   const premiumTag=tapePremiumMin>0?` · ≥ ${fD(tapePremiumMin)}`:" · all premiums";
-  const recoveredTag=tapeRecoveredArchiveCount?` · ${tapeRecoveredArchiveCount} restored from 30m archive`:"";
+  const recoveredTag=tapeRecoveredArchiveCount?` · ${tapeRecoveredArchiveCount} restored from 60m archive`:"";
   const wsTag=massiveAlive?` · ⚡ ${massiveTradeCount} ticks · ${massiveSubs.size} subs ${rangeStr}`:"";
   const modeTag=tapeViewMode==="grouped"?`${source.length} cached orders / ${tapePrints.length} raw`:`${tapePrints.length} raw prints`;
   const info=document.getElementById("tape-info");
-  if(info) info.textContent=`rolling 30 min · ${modeTag}${recoveredTag} · ${arr.length} matching · ${calls}C ${puts}P${premiumTag}${wsTag} · EXIT PX/P&L use bid for ASK BUY and ask for BID SELL`;
+  if(info) info.textContent=`rolling 60 min · ${modeTag}${recoveredTag} · ${arr.length} matching · ${calls}C ${puts}P${premiumTag}${wsTag} · EXIT PX/P&L use bid for ASK BUY and ask for BID SELL`;
 }
 
 
