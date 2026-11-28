@@ -79,6 +79,7 @@ test('SSE trade integration records each unique valid print once in the candle c
     let seenOptionTradeKeys=new Set(),seenOptionTradeQueue=[],tapePrints=[],tapeGroupedDirty=false,lastOptionTradeTs=0,massiveTradeCount=0;
     const TAPE_RAW_MAX=20000;let captures=[],forces=[];
     function flowForceRecord(...args){forces.push(args);}
+    let hedges=[];function osHedgeRecord(p){hedges.push(p);}
     function parseOCC(){return {expiration:'2026-10-28',strike:562,type:'call'};}
     function getSelectedExpiry(){return '2026-10-28';}
     function normalizeOptionWsTs(t){return t;}
@@ -97,6 +98,17 @@ test('SSE trade integration records each unique valid print once in the candle c
   assert.equal(vm.runInContext('forces.length',ctx),1,'one weighted force per unique valid print');
   assert.equal(vm.runInContext('forces[0][1]',ctx),246000);
   assert.equal(vm.runInContext('forces[0][2]',ctx),.5);
+  assert.equal(vm.runInContext('hedges.length',ctx),2,'dealer hedge sees each unique WS print once');
+});
+
+test('dealer hedge converts classified WS prints into share equivalents and skips the rest',()=>{
+  const ctx=context(['osHedgeShares'],'');
+  assert.equal(ctx.osHedgeShares({source:'ws',execution:'ASK BUY',side:'call',delta:.5,size:10}),500);
+  assert.equal(ctx.osHedgeShares({source:'ws',execution:'BID SELL',side:'put',delta:-.4,size:5}),200);
+  assert.equal(ctx.osHedgeShares({source:'ws',execution:'ASK BUY',side:'put',delta:-.4,size:5}),-200);
+  assert.equal(ctx.osHedgeShares({source:'ws',execution:'UNCLEAR',side:'call',delta:.5,size:10}),null);
+  assert.equal(ctx.osHedgeShares({source:'rest-estimated',execution:'ASK BUY',side:'call',delta:.5,size:10}),null);
+  assert.equal(ctx.osHedgeShares({source:'ws',execution:'ASK BUY',side:'call',delta:-.5,size:10}),null);
 });
 test('a standalone chart changes timeframe locally and rejects unsupported intervals',()=>{
   const ctx=context(['setChartTimeframe'],`
@@ -253,4 +265,16 @@ test('tape redraws wait at least twice as long as the previous redraw took',()=>
   vm.runInContext('tapeRenderCostMs=130',ctx);assert.equal(ctx.tapeRenderDelay(),260);
   vm.runInContext('tapeRenderCostMs=900',ctx);assert.equal(ctx.tapeRenderDelay(),1000);
   vm.runInContext('tapeRenderCostMs=130',ctx);assert.equal(ctx.tapeRenderDelay(500),500);
+});
+
+test('15m ORB uses 09:30-09:45 New York candles and locks only when all 15 minutes are present',()=>{
+  const ctx=context(['swiftORBTime','swiftORBLevels'],`const swiftORBClock=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});let tvTimeframe=1;`);
+  const open=Date.UTC(2026,10,30,14,30)/1000; // 09:30 EST
+  const bars=[{time:open-60,high:999,low:1}]; // 09:29 không được tính
+  for(let i=0;i<15;i++)bars.push({time:open+i*60,high:600+i,low:590-i});
+  bars.push({time:open+15*60,high:700,low:500}); // 09:45 không được tính
+  const orb=ctx.swiftORBLevels(bars);
+  assert.equal(orb.high,614);assert.equal(orb.low,576);assert.equal(orb.mid,595);assert.equal(orb.complete,true);
+  const partial=ctx.swiftORBLevels([...bars.slice(0,8),bars.at(-1)]);
+  assert.equal(partial.complete,false);
 });

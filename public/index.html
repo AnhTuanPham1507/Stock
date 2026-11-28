@@ -158,6 +158,16 @@ body{background:var(--bg);color:var(--bright);font-family:'Inter',system-ui,sans
 .premium-popout-bar{display:flex;justify-content:flex-end;margin-bottom:8px}
 body.premium-window-mode .tab-switch-btn{display:none}
 body.premium-window-mode .premium-popout-bar{display:none}
+#premium-whale-hedge{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:start}
+#premium-whale-block{min-width:0;overflow-x:auto}
+#premium-whale-block .fhdr,#premium-whale-block .frow{min-width:740px}
+#premium-dealer-hedge{display:flex;flex-direction:column;gap:10px;min-width:0}
+#premium-dealer-hedge .panel{min-width:0;overflow-wrap:anywhere}
+#premium-dealer-hedge #dh-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr))}
+#premium-dealer-hedge .stat{min-width:0;padding:8px}
+#premium-dealer-hedge .sv{font-size:16px;overflow-wrap:anywhere}
+#dh-strikes,#dh-minutes{max-height:260px;overflow:auto}
+@media(max-width:850px){#premium-whale-hedge{grid-template-columns:minmax(0,1fr)}}
 .expiry-select{
   width:100%;
   min-width:152px;
@@ -744,10 +754,20 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
       </div>
     </div>
 
-    <div class="panel" style="padding:0">
+    <div id="premium-whale-hedge">
+    <div class="panel" id="premium-whale-block" style="padding:0">
       <div style="padding:10px 14px;border-bottom:1px solid var(--border)"><div class="slbl" id="wh-lbl">🐋 WHALE BLOCKS ≥$500K</div></div>
       <div class="fhdr"><span></span><span>SIDE</span><span>STRIKE</span><span>LAST</span><span>PREM$</span><span>VOL</span><span>OI</span><span>IV</span><span>V/OI</span><span>Δ</span></div>
       <div class="fscroll" id="wh-body"><div class="fempty">No whale blocks yet</div></div>
+    </div>
+<div id="premium-dealer-hedge">
+<div class="panel"><div class="slbl">OPTIONS SWIFT · ESTIMATED DEALER HEDGE</div>
+<div class="ctrls"><label>Rolling window <select id="dh-window" class="pressure-select" data-onchange="osHedgeRender()"><option value="1">1 min</option><option value="5" selected>5 min</option><option value="15">15 min</option><option value="30">30 min</option></select></label><span id="dh-status" class="mono"></span></div>
+<div class="strip" id="dh-stats" style="margin:12px 0"></div><div id="dh-windows" class="mono" style="line-height:1.5"></div>
+<div class="mono" style="line-height:1.7">Assumes dealers take the opposite side of classified aggressor trades. Share equivalents, not observed stock executions. Live WS only; midpoint, unclear and REST estimates excluded. All received premiums included. History cannot recover trades missed while disconnected.</div></div>
+<div class="panel"><div class="slbl">NET DELTA HEDGE · BY STRIKE</div><div id="dh-strikes"></div></div>
+<div class="panel"><div class="slbl">ONE-MINUTE DELTA HEDGE HISTOGRAM · SHARES</div><div id="dh-minutes"></div></div>
+<div class="panel"><details><summary class="slbl" style="cursor:pointer">GAMMA REHEDGE · SCENARIO ONLY (expand)</summary><div class="ctrls"><label>Assumed dealer gamma <select id="dh-regime" class="pressure-select" data-onchange="osHedgeRender()"><option value="0">Unknown</option><option value="1">Long all chain OI</option><option value="-1">Short all chain OI</option></select></label><label>SPY move ($) <input id="dh-move" class="pressure-select" type="number" step="0.1" value="1" data-onchange="osHedgeRender()"></label></div><div id="dh-gamma" class="mono" style="padding:12px;line-height:1.8"></div><div class="mono">Extreme hypothetical OI scenarios, not measured dealer inventory. Gamma is held constant for the selected price move. Not added to live flow because dealer inventory is unknown.</div></details></div></div>
     </div>
 
     <div class="panel" hidden aria-hidden="true">
@@ -864,6 +884,7 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
         <button id="tv-level-btn" class="tv-btn on" data-onclick="toggleChartStudy('levels',this)">GEX Levels</button>
         <button id="tv-profile-btn" class="tv-btn on" data-onclick="toggleChartStudy('profile',this)" title="Fixed volume profile for the candles currently visible on the chart">Volume Profile</button>
         <button id="swift-auto-di-btn" class="tv-btn on" data-onclick="toggleSwiftAutoDILines(this)" title="Automatically draw crossover lines when ADX is at least 18">Auto DI Cross ≥18</button>
+        <button id="tv-orb-btn" class="tv-btn on" data-onclick="toggleSwiftORB(this)" title="15-minute opening range high, midpoint and low, 9:30–9:45 New York time">15m ORB: ON</button><span id="tv-orb-status" style="font:700 10px Courier New,monospace;color:#fbbf24">ORB waiting</span>
         <button id="tv-adx-btn" class="tv-btn on" data-onclick="toggleSwiftADX(this)" title="Wilder ADX 14 with +DI and -DI">ADX / DI 14</button>
         <button id="tv-sd-btn" class="tv-btn on" data-onclick="toggleSupplyDemand(this)" title="Dynamic SPY supply and demand zones with strength scoring">S/D Zones</button>
         <span class="tv-study"><button id="tv-bfly-btn" class="tv-btn on" data-onclick="toggleButterfly(this)" title="Auto-detect bullish / bearish harmonic Butterfly (XABCD): B ≈ 0.786 XA, C 0.382–0.886 AB, D 1.27–1.618 XA. Shows forming patterns with their PRZ before D completes.">Butterfly</button><select id="tv-bfly-scale" class="tv-flow-select" aria-label="Butterfly swing size" title="Swing size used to find X-A-B-C-D pivots" data-onchange="setButterflyScale(this.value)"><option value="auto">Auto</option><option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option></select></span>

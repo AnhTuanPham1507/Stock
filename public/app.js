@@ -74,7 +74,7 @@ const UI_ACTIONS={
   toggleCustomTrendExtension,toggleCustomMagnet,eraseSelectedDrawing,
   clearCustomDrawings,fitTradingChart,loadTradingChart,focusChartWindow,
   closeChartWindow,toggleSwiftADX,toggleSwiftAutoDILines,toggleSwiftDISnap,
-  toggleHammerPatterns,toggleSupplyDemand,toggleButterfly,setButterflyScale,
+  toggleHammerPatterns,toggleSwiftORB,osHedgeRender,toggleSupplyDemand,toggleButterfly,setButterflyScale,
   setFlowForceLength,enableTradingChartLiveFollow,setChartBackground
 };
 
@@ -3143,9 +3143,56 @@ class OptionsSwiftCanvasChart{
     ctx.restore();
   }
   render(){if(this.frame!=null)return;const raf=globalThis.requestAnimationFrame||((fn)=>setTimeout(fn,16));this.frame=raf(()=>{this.frame=null;this._renderNow();});}
-  _renderNow(){if(!this.ctx||!this.width||!this.height)return;const ctx=this.ctx,l=this._layout();ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.fillStyle=this.options.layout?.background?.color||"#070b12";ctx.fillRect(0,0,this.width,this.height);this._drawGrid(ctx,l);const candles=this.series.find(s=>s.type==="candles"),hist=this.series.filter(s=>s.type==="histogram");for(const s of hist.filter(s=>s.options.priceScaleId==="flow-volume"))this._drawHistogram(ctx,s,l,true);this._drawSupplyDemand(ctx,l);this._drawFlowForce(ctx,l);if(candles)this._drawCandles(ctx,candles,l);for(const s of this.series.filter(s=>s.type==="line"))this._drawLineSeries(ctx,s,l);this._drawHarmonics(ctx,l);this._drawSupplyDemandSignals(ctx,l);if(candles)this._drawVolumeProfile(ctx,candles,l);this._drawFlowForceLegend(ctx,l);if(!candles)for(const s of hist.filter(s=>s.options.priceScaleId!=="flow-volume"))this._drawHistogram(ctx,s,l,false);this._drawPriceLines(ctx,l);this._drawDrawings(ctx);this._drawAxes(ctx,l);this._drawCrosshair(ctx,l);if(!this._timeline().length){ctx.fillStyle=this.options.layout?.textColor||"#647a91";ctx.font="700 12px 'Courier New',monospace";ctx.fillText("Waiting for Massive candle data…",18,38);}}
+  _renderNow(){if(!this.ctx||!this.width||!this.height)return;const ctx=this.ctx,l=this._layout();ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.fillStyle=this.options.layout?.background?.color||"#070b12";ctx.fillRect(0,0,this.width,this.height);this._drawGrid(ctx,l);const candles=this.series.find(s=>s.type==="candles"),hist=this.series.filter(s=>s.type==="histogram");for(const s of hist.filter(s=>s.options.priceScaleId==="flow-volume"))this._drawHistogram(ctx,s,l,true);this._drawSupplyDemand(ctx,l);this._drawFlowForce(ctx,l);if(candles)this._drawCandles(ctx,candles,l);for(const s of this.series.filter(s=>s.type==="line"))this._drawLineSeries(ctx,s,l);this._drawHarmonics(ctx,l);this._drawSupplyDemandSignals(ctx,l);if(candles)this._drawVolumeProfile(ctx,candles,l);this._drawFlowForceLegend(ctx,l);if(!candles)for(const s of hist.filter(s=>s.options.priceScaleId!=="flow-volume"))this._drawHistogram(ctx,s,l,false);this._drawPriceLines(ctx,l);swiftDrawORB(ctx,this,l);this._drawDrawings(ctx);this._drawAxes(ctx,l);this._drawCrosshair(ctx,l);if(!this._timeline().length){ctx.fillStyle=this.options.layout?.textColor||"#647a91";ctx.font="700 12px 'Courier New',monospace";ctx.fillText("Waiting for Massive candle data…",18,38);}}
 }
 
+
+// OPTIONS SWIFT 15-MINUTE ORB: raw SPY OHLC, 09:30–09:45 America/New_York.
+// The completed opening range is locked; no future candles enter its calculation.
+let swiftORBEnabled=(()=>{try{return localStorage.getItem('options_swift_orb_enabled')!=='false';}catch(_){return true;}})();
+const swiftORBClock=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+function swiftORBTime(time){
+  const n=Number(time);if(!Number.isFinite(n))return null;
+  const parts=Object.fromEntries(swiftORBClock.formatToParts(new Date(n>1e12?n:n*1000)).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));
+  return{day:`${parts.year}-${parts.month}-${parts.day}`,minute:Number(parts.hour)*60+Number(parts.minute)};
+}
+function swiftORBLevels(bars){
+  if(!Array.isArray(bars)||!bars.length)return null;
+  const latest=swiftORBTime(bars[bars.length-1].time);if(!latest)return null;
+  let high=-Infinity,low=Infinity,count=0;
+  const covered=new Set();
+  const span=Math.max(1,Number(typeof tvTimeframe!=='undefined'?tvTimeframe:1));
+  for(const b of bars){const t=swiftORBTime(b.time);if(!t||t.day!==latest.day||t.minute<570||t.minute>=585)continue;
+    const h=Number(b.high),l=Number(b.low);if(!Number.isFinite(h)||!Number.isFinite(l))continue;
+    high=Math.max(high,h);low=Math.min(low,l);count++;
+    for(let m=t.minute;m<Math.min(585,t.minute+span);m++)covered.add(m);
+  }
+  if(!count)return null;
+  // Do not lock a partial opening range. Each candle must start before 09:45.
+  const complete=latest.minute>=585&&covered.size===15;
+  return{high,low,mid:(high+low)/2,complete,day:latest.day,count,span};
+}
+function toggleSwiftORB(btn){swiftORBEnabled=!swiftORBEnabled;try{localStorage.setItem('options_swift_orb_enabled',String(swiftORBEnabled));}catch(_){}if(btn){btn.classList.toggle('on',swiftORBEnabled);btn.textContent=`15m ORB: ${swiftORBEnabled?'ON':'OFF'}`;}tvChart?.render();}
+function swiftDrawORB(ctx,chart,l){
+  if(!swiftORBEnabled||chart!==tvChart||!Array.isArray(tvBars)||!tvBars.length)return;
+  const orb=swiftORBLevels(tvBars);const status=document.getElementById('tv-orb-status');
+  if(status)status.textContent=orb?`${orb.complete?'LOCKED':(orb.count&&swiftORBTime(tvBars.at(-1).time)?.minute>=585?'INCOMPLETE':'FORMING')} · H ${orb.high.toFixed(2)} / M ${orb.mid.toFixed(2)} / L ${orb.low.toFixed(2)}`:'ORB waiting for 9:30 candles';
+  if(!orb)return;
+  // The ORB is calculated from original OHLC, even when Heikin Ashi is displayed.
+  const top=chart.priceToCoordinate(orb.high),bottom=chart.priceToCoordinate(orb.low);
+  ctx.save();
+  if(Number.isFinite(top)&&Number.isFinite(bottom)){
+    const a=Math.max(l.top,Math.min(top,bottom)),b=Math.min(l.bottom,Math.max(top,bottom));
+    if(b>a){ctx.fillStyle='rgba(251,191,36,.055)';ctx.fillRect(l.left,a,l.width,b-a);}
+  }
+  for(const [price,color,label,dash] of [[orb.high,'#34d399','ORB HIGH',[]],[orb.mid,'#fbbf24','ORB 50%',[7,4]],[orb.low,'#f87171','ORB LOW',[]]]){
+    const y=chart.priceToCoordinate(price);if(!Number.isFinite(y)||y<l.top||y>l.bottom)continue;
+    ctx.strokeStyle=color;ctx.lineWidth=2;ctx.setLineDash(dash);ctx.beginPath();ctx.moveTo(l.left,y);ctx.lineTo(l.right,y);ctx.stroke();ctx.setLineDash([]);
+    const title=`${label} ${price.toFixed(2)}${orb.complete?'':' *'}`;ctx.font="bold 10px 'Courier New',monospace";
+    const w=ctx.measureText(title).width+10,x=Math.max(l.left,l.right-w);ctx.fillStyle='rgba(7,11,18,.94)';ctx.fillRect(x,y-17,w,15);ctx.fillStyle=color;ctx.fillText(title,x+5,y-5);
+  }
+  ctx.restore();
+}
 
 // ── SPY SUPPLY / DEMAND ENGINE · 5M STRUCTURE + 1M 0DTE TRIGGER ──────────
 let tvSupplyDemandEnabled=true;
@@ -5086,6 +5133,7 @@ function switchTab(btn,name){
   document.querySelectorAll(".tabs .btn:not(#ar-btn)").forEach(b=>b.classList.remove("on"));
   btn.classList.add("on");
   if(name==="imbalance")requestAnimationFrame(paintStrikeVolumeChart);
+  if(name==="premium")requestAnimationFrame(osHedgeRender);
   if(name==="chart"&&!isChartWindowOpen()) setTimeout(()=>{initTradingChart();loadTradingChart(false);flushTradingChartTicks();scheduleFlowCandleLabels();},30);
 }
 function setCt(v){
@@ -5342,6 +5390,7 @@ function handleMassiveTrade(msg){
     isNew: true,
     source: "ws"
   });
+  osHedgeRecord(tapePrints[0]);
   tapePrints = tapePrints.slice(0, TAPE_RAW_MAX);
   tapeGroupedDirty=true;
   scheduleTapePersist();
@@ -5726,4 +5775,49 @@ document.addEventListener("DOMContentLoaded",()=>{
   if(btn) switchTab(btn,"premium");
 });
 
+// OPTIONS SWIFT · ESTIMATED DEALER HEDGE (tab premium)
+// V9: independent second/strike buckets, not limited by raw tape count.
+const OS_HEDGE_KEY=dataKey("optionsSwift.hedge.v9");
+let osHedgeLive=new Map(),osHedgeStorage="not saved yet",osHedgeDirty=false;
+function osHedgeSnapshot(map){const cutoff=Date.now()-3600000;for(const [k,b] of map)if(b.t<cutoff)map.delete(k);return [...map];}
+try{const saved=JSON.parse(localStorage.getItem(OS_HEDGE_KEY)||"[]");if(Array.isArray(saved))osHedgeLive=new Map(saved);osHedgeSnapshot(osHedgeLive);osHedgeStorage="local history ready";}catch(e){osHedgeStorage="storage unavailable";}
+function osHedgeSave(){if(!osHedgeDirty||CHART_WINDOW_MODE)return;try{localStorage.setItem(OS_HEDGE_KEY,JSON.stringify(osHedgeSnapshot(osHedgeLive)));osHedgeDirty=false;osHedgeStorage="saved locally";}catch(e){osHedgeStorage="SAVE FAILED (storage quota/access)";}}
+setInterval(osHedgeSave,5000);window.addEventListener("pagehide",osHedgeSave);
+function osHedgeRecord(p){
+ if(!p||p.source!=='ws')return;
+ const t=Math.floor(tapeTsMs(p.ts)/1000)*1000,expiry=p.expiration||parseOCC(p.sym||'')?.expiration,k=+p.strike;
+ if(!expiry||!Number.isFinite(t)||!Number.isFinite(k)||t<Date.now()-3600000||t>Date.now()+1000)return;
+ const map=osHedgeLive,key=expiry+'|'+t+'|'+k;
+ const b=map.get(key)||{t,expiry,k,buy:0,sell:0,valid:0,excluded:0};const h=osHedgeShares(p);
+ if(h===null)b.excluded++;else{b.valid++;if(h>0)b.buy+=h;else b.sell-=h;}
+ map.set(key,b);osHedgeDirty=true;
+}
+function osHedgeAggregate(map,now,mins,expiry){let buy=0,sell=0,valid=0,excluded=0,earliest=now;const strikes=new Map(),minutes=new Map();
+ for(const b of map.values()){if(b.expiry!==expiry||b.t<Math.floor((now-mins*60000)/1000)*1000||b.t>now+1000)continue;buy+=b.buy;sell+=b.sell;valid+=b.valid;excluded+=b.excluded;earliest=Math.min(earliest,b.t);const h=b.buy-b.sell,m=Math.floor(b.t/60000)*60000;if(b.valid){strikes.set(b.k,(strikes.get(b.k)||0)+h);minutes.set(m,(minutes.get(m)||0)+h);}}
+ return {buy,sell,valid,excluded,earliest,strikes,minutes};}
+function osHedgeShares(p){
+ if(p.source!=="ws" || !["ASK BUY","BID SELL"].includes(p.execution) || !["call","put"].includes(p.side))return null;
+ if(p.delta==null || !Number.isFinite(+p.delta) || Math.abs(+p.delta)>1 || !Number.isFinite(+p.size) || +p.size<=0)return null;
+ if((p.side==="call" && +p.delta<0)||(p.side==="put" && +p.delta>0))return null;
+ return (p.execution==="ASK BUY"?1:-1)*100*+p.size*+p.delta;
+}
+function osHedgeRender(){
+ if(!document.getElementById('tc-premium')?.classList.contains('on'))return;
+ const now=Date.now(), mins=+document.getElementById('dh-window').value, expiry=getSelectedExpiry();
+ const map=osHedgeLive;
+ const {buy,sell,valid,excluded,earliest,strikes,minutes}=osHedgeAggregate(map,now,mins,expiry);
+ const net=buy-sell, total=buy+sell, fmt=n=>Math.round(n).toLocaleString('en-US'), signed=n=>(n>0?'+':'')+fmt(n), color=n=>n>0?'var(--green)':n<0?'var(--red)':'var(--text)';
+ const stat=(k,v,c)=>`<div class="stat"><div class="sl">${k}</div><div class="sv" style="color:${c}">${v}</div></div>`;
+ document.getElementById('dh-stats').innerHTML=stat('BUY SHARES',valid?fmt(buy):'—',color(1))+stat('SELL SHARES',valid?fmt(sell):'—',color(-1))+stat('NET SHARES',valid?signed(net):'—',color(net))+stat('NET NOTIONAL @ SPOT',valid&&spyPrice>0?'$'+signed(net*spyPrice):'—',color(net))+stat('IMBALANCE',total?(100*net/total).toFixed(1)+'%':'—',color(net));
+ document.getElementById('dh-status').textContent=`${massiveAlive?'WS connected':'WS offline / stored history'} · ${expiry} · ${valid} usable / ${excluded} excluded · ${valid+excluded?Math.round(100*valid/(valid+excluded))+'% usable received prints':'no prints'} · ${osHedgeStorage} · ${valid?Math.round((now-earliest)/1000)+'s observed span; gaps possible':'waiting'}`;
+ document.getElementById('dh-windows').innerHTML=[1,5,15,30].map(m=>{const a=osHedgeAggregate(map,now,m,expiry),v=a.buy-a.sell;return `<span style="margin-right:10px;color:${color(v)}">${m}m: ${a.valid?signed(v):'—'}</span>`;}).join('');
 
+ const bars=(rows)=>{const max=Math.max(1,...rows.map(r=>Math.abs(r[1])));return rows.length?rows.map(([k,v])=>`<div class="sk-row"><span class="mono" style="width:90px">${k}</span><div class="sk-track" style="height:18px"><div class="sk-mid"></div><div class="${v<0?'sk-put':'sk-call'}" style="width:${Math.abs(v)/max*50}%"></div></div><span class="mono" style="width:110px;text-align:right;color:${color(v)}">${signed(v)}</span></div>`).join(''):'<div class="fempty">No qualifying data</div>';};
+ document.getElementById('dh-strikes').innerHTML=bars([...strikes].sort((a,b)=>b[0]-a[0]));
+ document.getElementById('dh-minutes').innerHTML=bars([...minutes].sort((a,b)=>a[0]-b[0]).map(([t,v])=>[formatMarketTime(new Date(t)),v]));
+ const regime=+document.getElementById('dh-regime').value,move=+document.getElementById('dh-move').value;let gamma=0,n=0;
+ for(const c of chain){const g=c.greeks?.gamma,oi=c.open_interest;if(g!=null&&oi!=null&&Number.isFinite(+g)&&+g>=0&&Number.isFinite(+oi)&&+oi>=0){gamma+=100*+g*+oi;n++;}}
+ const h=-regime*gamma*move;
+ document.getElementById('dh-gamma').textContent=regime&&n&&Number.isFinite(move)?`Scenario gamma: ${signed(regime*gamma)} shares/$ · Rehedge: ${signed(h)} shares (${h>0?'BUY':h<0?'SELL':'FLAT'}) · ${n} loaded contracts`:`Dealer gamma unknown · ${n} contracts with usable OI and gamma. Select a scenario to explore.`;
+}
+setInterval(()=>{osHedgeSnapshot(osHedgeLive);osHedgeRender();},2000);
