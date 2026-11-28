@@ -196,7 +196,7 @@ let tvChartMode=localStorage.getItem("options_swift_chart_mode")==="heikin"?"hei
 let tvChartTheme=localStorage.getItem("options_swift_chart_background")==="white"?"white":"dark";
 let liveWallLevels={callPremium:null,putPremium:null,callPressure:null,putPressure:null,callGex:null,putGex:null};
 let gammaFlipState={price:null,netAtSpot:null,regime:"unavailable",distance:null,updatedAt:0,source:"gamma × OI"};
-const tvStudies={vwap:true,ema7:true,ema9:true,ema21:true,ema200:true,bb:true,levels:true,flow:true,profile:localStorage.getItem("options_swift_volume_profile")!=="0",flowForce:localStorage.getItem("options_swift_flow_force")!=="0"};
+const tvStudies={vwap:true,ema7:true,ema9:true,ema21:true,ema200:true,bb:true,levels:true,flow:true,profile:localStorage.getItem("options_swift_volume_profile")!=="0",flowForce:false}; // Bull/Bear đã gỡ khỏi chart
 // ── FLOW FORCE · premium × |delta| weighted bullish/bearish pressure ─────────
 const FLOW_FORCE_LENGTHS=[1,5,10,15,20,30]; // 1 = per candle (each bar on its own)
 const FLOW_FORCE_STORE_PREFIX=dataKey("options_swift_flow_force_v1");
@@ -2677,7 +2677,7 @@ function toggleHammerPatterns(btn){
   btn?.classList.toggle('on',window.osShowHammerPatterns);
   if(typeof tvChart!=='undefined'&&tvChart?.render)tvChart.render();
 }
-window.osShowHammerPatterns=true;
+window.osShowHammerPatterns=false; // All Candle Patterns đã gỡ khỏi chart
 class OptionsSwiftCanvasChart{
   constructor(container,options={}){
     this.container=container;this.options={...options};this.series=[];this.range=null;this.priceOffset=0;this.priceScaleFactor=1;this.boundsCache=null;this.rangeListeners=new Set();this.pointer=null;this.drag=null;this.editDrag=null;this.frame=null;this.drawings=[];this.drawingPoints=[];this.drawingTool="trend";this.magnetMode=true;this.extendTrend=true;this.drawingMode=false;this.selectedDrawing=null;this.hoverDrawing=null;this.supplyDemandZones=[];this.supplyDemandNoTradeArea=null;this.supplyDemandSignals=[];this.showSupplyDemand=true;this.showVolumeProfile=true;

@@ -349,8 +349,7 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
 
   <!-- tabs -->
   <div class="tabs">
-    <button class="btn tab-switch-btn on" data-onclick="switchTab(this,'imbalance')">imbalance</button>
-    <button class="btn tab-switch-btn"    data-onclick="switchTab(this,'flow')">flow tape</button>
+    <button class="btn tab-switch-btn on" data-onclick="switchTab(this,'flow')">flow tape</button>
     <button class="btn tab-switch-btn"    data-onclick="switchTab(this,'premium');openPremiumWindow()">premium ↗</button>
     <button class="btn tab-switch-btn"    data-onclick="switchTab(this,'chart');openChartWindow()">chart ↗</button>
     <div style="margin-left:auto;display:flex;gap:4px">
@@ -360,7 +359,7 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
   </div>
 
   <!-- ══ IMBALANCE TAB ══ -->
-  <div id="tc-imbalance" class="tc on">
+  <div id="tc-imbalance" class="tc">
 
     <div class="panel">
       <div class="slbl">CALL / PUT VOLUME METER</div>
@@ -476,7 +475,7 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
   </div>
 
   <!-- ══ FLOW TAPE TAB ══ -->
-  <div id="tc-flow" class="tc">
+  <div id="tc-flow" class="tc on">
     <div class="panel" style="padding:0">
       <div style="padding:10px 14px;border-bottom:1px solid var(--border)">
         <div class="slbl" id="pressure-title">INDIVIDUAL ORDER PRESSURE (EACH EXECUTED PRINT &ge; $100K)</div>
@@ -864,10 +863,8 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
         <span class="tv-study"><button id="tv-bb-btn" class="tv-btn on" data-onclick="toggleChartStudy('bb',this)">Bollinger</button><input class="tv-color" type="color" value="#22d3ee" aria-label="Bollinger Bands color" data-onchange="setStudyColor('bb',this.value)"></span>
         <button id="tv-level-btn" class="tv-btn on" data-onclick="toggleChartStudy('levels',this)">GEX Levels</button>
         <button id="tv-profile-btn" class="tv-btn on" data-onclick="toggleChartStudy('profile',this)" title="Fixed volume profile for the candles currently visible on the chart">Volume Profile</button>
-        <span class="tv-study"><button id="tv-flowForce-btn" class="tv-btn on" data-onclick="toggleChartStudy('flowForce',this)" title="Bull/Bear ribbon: bullish vs bearish share of option trades, weighted by force = Premium × |Delta|. LIVE WebSocket preferred; REST/NBBO fallback is labelled ESTIMATED.">Bull/Bear</button><select id="tv-flowforce-len" class="tv-flow-select" aria-label="Bull/Bear lookback bars" title="Bull/Bear calculation: Bar = each candle on its own, or a rolling lookback of N bars" data-onchange="setFlowForceLength(this.value)"><option value="1" selected>Bar</option><option value="5">5</option><option value="10">10</option><option value="15">15</option><option value="20">20</option><option value="30">30</option></select></span>
         <button id="swift-auto-di-btn" class="tv-btn on" data-onclick="toggleSwiftAutoDILines(this)" title="Automatically draw crossover lines when ADX is at least 18">Auto DI Cross ≥18</button>
         <button id="tv-adx-btn" class="tv-btn on" data-onclick="toggleSwiftADX(this)" title="Wilder ADX 14 with +DI and -DI">ADX / DI 14</button>
-        <button id="tv-hammer-btn" class="tv-btn on" data-onclick="toggleHammerPatterns(this)" title="Mark detected completed candle patterns; zoom in to see labels. Patterns are not confirmed predictions.">All Candle Patterns</button>
         <button id="tv-sd-btn" class="tv-btn on" data-onclick="toggleSupplyDemand(this)" title="Dynamic SPY supply and demand zones with strength scoring">S/D Zones</button>
         <span class="tv-study"><button id="tv-bfly-btn" class="tv-btn on" data-onclick="toggleButterfly(this)" title="Auto-detect bullish / bearish harmonic Butterfly (XABCD): B ≈ 0.786 XA, C 0.382–0.886 AB, D 1.27–1.618 XA. Shows forming patterns with their PRZ before D completes.">Butterfly</button><select id="tv-bfly-scale" class="tv-flow-select" aria-label="Butterfly swing size" title="Swing size used to find X-A-B-C-D pivots" data-onchange="setButterflyScale(this.value)"><option value="auto">Auto</option><option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option></select></span>
         <span class="tv-study"><button id="tv-flow-btn" class="tv-btn on" data-onclick="toggleChartStudy('flow',this)" title="Show or hide stored option-flow marks inside the price chart">Flow Marks</button><select id="tv-flow-premium-select" class="tv-flow-select" aria-label="Minimum flow-mark premium" data-onchange="setChartFlowMinPremium(this.value)"><option value="200000">$200K+</option><option value="300000">$300K+</option><option value="400000">$400K+</option><option value="500000">$500K+</option></select></span>
