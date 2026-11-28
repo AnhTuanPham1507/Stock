@@ -268,7 +268,7 @@ test('tape redraws wait at least twice as long as the previous redraw took',()=>
 });
 
 test('15m ORB uses 09:30-09:45 New York candles and locks only when all 15 minutes are present',()=>{
-  const ctx=context(['swiftORBTime','swiftORBLevels'],`const swiftORBClock=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});let tvTimeframe=1;`);
+  const ctx=context(['swiftORBTime','swiftORBLevels','swiftORBCompute'],`let swiftORBCacheKey='',swiftORBCacheValue=null,swiftORBCacheAt=0;const swiftORBClock=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});let tvTimeframe=1;`);
   const open=Date.UTC(2026,10,30,14,30)/1000; // 09:30 EST
   const bars=[{time:open-60,high:999,low:1}]; // 09:29 không được tính
   for(let i=0;i<15;i++)bars.push({time:open+i*60,high:600+i,low:590-i});

@@ -3156,13 +3156,24 @@ function swiftORBTime(time){
   const parts=Object.fromEntries(swiftORBClock.formatToParts(new Date(n>1e12?n:n*1000)).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));
   return{day:`${parts.year}-${parts.month}-${parts.day}`,minute:Number(parts.hour)*60+Number(parts.minute)};
 }
+// Chart vẽ lại rất dày (tick, rê chuột) nên nhớ kết quả theo nến cuối; chỉ duyệt nến của ngày gần nhất (đi ngược từ cuối).
+// Nhớ tối đa 1 giây để nến 9:30–9:45 được REST sửa lại (reconcile) vẫn cập nhật dù nến cuối không đổi.
+let swiftORBCacheKey="",swiftORBCacheValue=null,swiftORBCacheAt=0;
 function swiftORBLevels(bars){
   if(!Array.isArray(bars)||!bars.length)return null;
+  const last=bars[bars.length-1];
+  const span=Math.max(1,Number(typeof tvTimeframe!=='undefined'?tvTimeframe:1));
+  const key=`${bars.length}|${last.time}|${last.high}|${last.low}|${span}`;
+  const now=Date.now();
+  if(key===swiftORBCacheKey&&now-swiftORBCacheAt<1000)return swiftORBCacheValue;
+  swiftORBCacheKey=key;swiftORBCacheAt=now;swiftORBCacheValue=swiftORBCompute(bars,span);
+  return swiftORBCacheValue;
+}
+function swiftORBCompute(bars,span){
   const latest=swiftORBTime(bars[bars.length-1].time);if(!latest)return null;
   let high=-Infinity,low=Infinity,count=0;
   const covered=new Set();
-  const span=Math.max(1,Number(typeof tvTimeframe!=='undefined'?tvTimeframe:1));
-  for(const b of bars){const t=swiftORBTime(b.time);if(!t||t.day!==latest.day||t.minute<570||t.minute>=585)continue;
+  for(let i=bars.length-1;i>=0;i--){const b=bars[i];const t=swiftORBTime(b.time);if(!t)continue;if(t.day!==latest.day)break;if(t.minute<570||t.minute>=585)continue;
     const h=Number(b.high),l=Number(b.low);if(!Number.isFinite(h)||!Number.isFinite(l))continue;
     high=Math.max(high,h);low=Math.min(low,l);count++;
     for(let m=t.minute;m<Math.min(585,t.minute+span);m++)covered.add(m);
