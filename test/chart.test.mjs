@@ -49,17 +49,36 @@ test('candle scanner recognizes engulfing and rejects malformed OHLC',()=>{
   assert.ok(ctx.osCandlePatterns(rows,1).some(p=>p.name==='Bullish Engulfing'&&p.bias===1));
   assert.equal(ctx.osCandlePatterns([{open:102,close:100,high:101,low:99}],0).length,0);
 });
+test('Flow Force weights premium by absolute delta and resets rolling windows between sessions',()=>{
+  const ctx=context(['buildFlowForceRows'],`let tvTimeframe=1,flowForceLen=2;let tvBars=[{time:60},{time:120},{time:180},{time:18060}];let flowForceLedger=new Map([[60,{bull:500,bear:0,live:500}],[120,{bull:0,bear:100,estimated:100}],[18060,{bull:0,bear:200,live:200}]]);`);
+  const rows=ctx.buildFlowForceRows();
+  assert.equal(rows.get(60).score,100);
+  assert.ok(Math.abs(rows.get(120).score-66.6666666667)<1e-6);
+  assert.equal(rows.get(180).score,-100);
+  assert.equal(rows.get(18060).wBull,0);
+  assert.equal(rows.get(18060).score,-100);
+});
+test('Flow Force does not invent delta or classify unclear trades',()=>{
+  const ctx=context(['flowForceRecord'],`const CHART_WINDOW_MODE=false;let flowForceLedger=new Map(),flowForceVersion=0;function tapeTsMs(v){return Number(v);}function scheduleFlowForceRefresh(){}function scheduleFlowForcePersist(){}`);
+  ctx.flowForceRecord(1800000000000,200000,undefined,'BULLISH');
+  ctx.flowForceRecord(1800000000000,200000,.5,'UNCLEAR');
+  assert.equal(vm.runInContext('flowForceLedger.size',ctx),0);
+  ctx.flowForceRecord(1800000000000,200000,-.5,'BULLISH','live');
+  assert.equal(vm.runInContext('[...flowForceLedger.values()][0].bull',ctx),100000);
+  assert.equal(vm.runInContext('[...flowForceLedger.values()][0].live',ctx),100000);
+});
 test('candle lookup never bridges a session gap for a flow print',()=>{
   const ctx=context(['tapeTsMs','resolveFlowCandleEntry'],'let tvTimeframe=1,tvBars=[];');
   const start=1800000000,input=[{time:start},{time:start+60},{time:start+3000}];
   assert.equal(ctx.resolveFlowCandleEntry((start+30)*1000,input)?.bar.time,start);
   assert.equal(ctx.resolveFlowCandleEntry((start+1000)*1000,input),null);
 });
-test('SSE trade integration records each unique valid print once in the candle contract totals',()=>{
+test('SSE trade integration records each unique valid print once in the candle contract totals and the bull/bear ribbon',()=>{
   const ctx=context(['handleMassiveTrade'],`
     let chain=[{details:{strike_price:562,contract_type:'call'},greeks:{delta:.5}}];
     let seenOptionTradeKeys=new Set(),seenOptionTradeQueue=[],tapePrints=[],tapeGroupedDirty=false,lastOptionTradeTs=0,massiveTradeCount=0;
-    const TAPE_RAW_MAX=20000;let captures=[];
+    const TAPE_RAW_MAX=20000;let captures=[],forces=[];
+    function flowForceRecord(...args){forces.push(args);}
     function parseOCC(){return {expiration:'2026-10-28',strike:562,type:'call'};}
     function getSelectedExpiry(){return '2026-10-28';}
     function normalizeOptionWsTs(t){return t;}
@@ -75,6 +94,9 @@ test('SSE trade integration records each unique valid print once in the candle c
   assert.equal(vm.runInContext('captures[0][1]',ctx),'call');
   assert.equal(vm.runInContext('captures[0][2]',ctx),1200);
   assert.equal(vm.runInContext('captures[0][3]',ctx),246000);
+  assert.equal(vm.runInContext('forces.length',ctx),1,'one weighted force per unique valid print');
+  assert.equal(vm.runInContext('forces[0][1]',ctx),246000);
+  assert.equal(vm.runInContext('forces[0][2]',ctx),.5);
 });
 test('a standalone chart changes timeframe locally and rejects unsupported intervals',()=>{
   const ctx=context(['setChartTimeframe'],`
@@ -153,32 +175,38 @@ test('embedded chart coalesces a burst of SPY ticks into one flush',()=>{
   assert.equal(updates[1].close,vm.runInContext('tvBars.at(-1).close',ctx));
 });
 test('popup flow sync sends only changed rows and the popup rebuilds the same state (4d.2)',()=>{
-  const ctx=context(['chartFlowOrderSig','candleTotalsSig','diffKeyedRows','rememberChartWindowFlow','chartWindowFlowMessage',
-    'candleContractTotalsEntry','applyKeyedDelta','chartFlowOrderEntry','setSyncedChartFlowOrders','receiveCandleContractTotals'],`
+  const ctx=context(['chartFlowOrderSig','candleTotalsSig','flowForceRowSig','diffKeyedRows','rememberChartWindowFlow','chartWindowFlowMessage',
+    'candleContractTotalsEntry','applyKeyedDelta','chartFlowOrderEntry','setSyncedChartFlowOrders','receiveCandleContractTotals',
+    'flowForceEntry','receiveFlowForce'],`
     const CHART_WINDOW_FULL_RESYNC_MS=60000;
-    let chartWindowSent=null,chartWindowFlowOrderMap=new Map(),chartFlowOrders=[],tvCandleContractTotals=new Map();
+    let chartWindowSent=null,chartWindowFlowOrderMap=new Map(),chartFlowOrders=[],tvCandleContractTotals=new Map(),flowForceLedger=new Map();
     let chartFlowMinPremium=200000,liveWallLevels={callGex:570};
     function normalizeChartFlowOrder(o){return o&&o.prem>0?{chartFlowId:o.chartFlowId,ts:o.ts,prem:o.prem,size:o.size}:null;}
     function popupApply(m){
       if(m.delta)applyKeyedDelta(tvCandleContractTotals,m.candleContractTotals,candleContractTotalsEntry,Number);
       else receiveCandleContractTotals(m.candleContractTotals);
+      if(m.delta)applyKeyedDelta(flowForceLedger,m.flowForce,flowForceEntry,Number);
+      else receiveFlowForce(m.flowForce);
       setSyncedChartFlowOrders(m.largeOrders,!!m.delta);
     }`);
   const order=(id,ts,prem,liveBid=1)=>({chartFlowId:id,ts,prem,size:10,price:2,printCount:1,orderType:'SWEEP',liveBid,liveAsk:liveBid+.1,capturedAt:Date.now()});
   const totals=(time,prints)=>({time,callContracts:prints,putContracts:1,callPremium:5,putPremium:6,prints});
-  const state0={largeOrders:[order('B',2000,300000),order('A',1000,250000)],candleContractTotals:[totals(60,1),totals(120,2)]};
+  const state0={largeOrders:[order('B',2000,300000),order('A',1000,250000)],candleContractTotals:[totals(60,1),totals(120,2)],flowForce:[[60,100,0,100,0],[120,0,50,0,50]]};
   ctx.popupApply(ctx.chartWindowFlowMessage(state0));
-  const state1={largeOrders:[order('C',3000,400000),order('A',1000,260000)],candleContractTotals:[totals(60,1),totals(120,3)]};
+  const state1={largeOrders:[order('C',3000,400000),order('A',1000,260000)],candleContractTotals:[totals(60,1),totals(120,3)],flowForce:[[60,100,0,100,0],[180,30,0,30,0]]};
   const delta=ctx.chartWindowFlowMessage(state1);
   assert.equal(delta.delta,true);
   assert.deepEqual([...delta.largeOrders.upserts.map(o=>o.chartFlowId)],['C','A']);
   assert.deepEqual([...delta.largeOrders.removed],['B']);
   assert.deepEqual([...delta.candleContractTotals.upserts.map(r=>r.time)],[120]);
-  assert.equal(delta.flowForce,undefined,'Flow Force is no longer synced');
+  assert.deepEqual([...delta.flowForce.upserts.map(r=>r[0])],[180]);
+  assert.deepEqual([...delta.flowForce.removed],[120]);
   ctx.popupApply(delta);
   assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('chartFlowOrders',ctx))),[{chartFlowId:'C',ts:3000,prem:400000,size:10},{chartFlowId:'A',ts:1000,prem:260000,size:10}]);
   assert.equal(vm.runInContext('tvCandleContractTotals.get(120).prints',ctx),3);
   assert.equal(vm.runInContext('tvCandleContractTotals.size',ctx),2);
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('[...flowForceLedger.entries()]',ctx))),
+    [[60,{bull:100,bear:0,live:100,estimated:0}],[180,{bull:30,bear:0,live:30,estimated:0}]],'popup ribbon ledger matches the dashboard');
   // A quote-only change (the popup never draws it) must not trigger a resend.
   const state2={...state1,largeOrders:state1.largeOrders.map(o=>({...o,liveBid:9,capturedAt:o.capturedAt+5}))};
   assert.equal(ctx.chartWindowFlowMessage(state2),null);

@@ -33,49 +33,6 @@ class FixedWindowLimiter {
 const gzipAsync = promisify(zlib.gzip);
 const GZIP_MIN_BYTES = 1024;
 
-/**
- * Micro-cache for JSON bodies that are identical for every client (bootstrap, candles).
- * Every dashboard polls bootstrap every 3 s; without this each poll re-serializes (and the
- * proxy re-sends uncompressed) the full option chain. Concurrent misses share one build
- * (single-flight), failures are never cached, and the gzip copy is made once per entry.
- */
-class SharedResponseCache {
-  constructor(ttlMs, maxEntries = 32) {
-    this.ttlMs = ttlMs;
-    this.maxEntries = maxEntries;
-    this.entries = new Map();
-    this.inflight = new Map();
-  }
-
-  /** Resolves to { entry, status } where status is HIT, MISS or BYPASS. */
-  async get(key, build) {
-    if (this.ttlMs <= 0) return { entry: this.createEntry(await build(), 0), status: "BYPASS" };
-    const hit = this.entries.get(key);
-    if (hit && hit.expiresAt > Date.now()) return { entry: hit, status: "HIT" };
-    const waiting = this.inflight.get(key);
-    if (waiting) return { entry: await waiting, status: "HIT" };
-    const pending = build().then(payload => {
-      const entry = this.createEntry(payload, this.ttlMs);
-      this.store(key, entry);
-      return entry;
-    }).finally(() => this.inflight.delete(key));
-    this.inflight.set(key, pending);
-    return { entry: await pending, status: "MISS" };
-  }
-
-  createEntry(payload, ttlMs) {
-    return { body: Buffer.from(JSON.stringify(payload)), expiresAt: Date.now() + ttlMs, gzip: null };
-  }
-
-  store(key, entry) {
-    const now = Date.now();
-    for (const [existingKey, existing] of this.entries) if (existing.expiresAt <= now) this.entries.delete(existingKey);
-    this.entries.delete(key);
-    this.entries.set(key, entry);
-    while (this.entries.size > this.maxEntries) this.entries.delete(this.entries.keys().next().value);
-  }
-}
-
 function acceptsGzip(request) {
   return String(request.headers["accept-encoding"] || "").split(",").some(part => {
     const [coding, ...params] = part.trim().toLowerCase().split(";");
@@ -85,17 +42,16 @@ function acceptsGzip(request) {
   });
 }
 
-async function sendCachedJson(request, response, config, { entry, status }) {
-  let body = entry.body;
+/** Fresh JSON body built for this request only (no shared response cache), gzipped when large. */
+async function sendLargeJson(request, response, config, payload) {
+  let body = Buffer.from(JSON.stringify(payload));
   const headers = {
     ...createSecurityHeaders(config, "application/json; charset=utf-8"),
     "Cache-Control": "no-store",
-    "Vary": "Accept-Encoding",
-    "X-App-Cache": status
+    "Vary": "Accept-Encoding"
   };
   if (body.length >= GZIP_MIN_BYTES && acceptsGzip(request)) {
-    entry.gzip ??= gzipAsync(body, { level: 6 });
-    body = await entry.gzip;
+    body = await gzipAsync(body, { level: 6 });
     headers["Content-Encoding"] = "gzip";
   }
   headers["Content-Length"] = body.length;
@@ -226,7 +182,6 @@ function unauthorized(response, config, wantsHtml = false) {
 
 export function createRequestHandler({ config, auth, market, provider, hub }) {
   const tokenLimiter = new FixedWindowLimiter(30, 60_000);
-  const responseCache = new SharedResponseCache(config.apiResponseCacheMs ?? 0);
   let nextRequestId = 0;
 
   return async function requestHandler(request, response) {
@@ -354,13 +309,9 @@ export function createRequestHandler({ config, auth, market, provider, hub }) {
           sendJson(response, config, 400, { error: "invalid_expiry" });
           return;
         }
-        // Same body for every customer (no per-user fields); auth.authorize() above already ran.
-        const cached = await responseCache.get(`bootstrap:${expiry}`, async () => {
-          const payload = await market.getBootstrap(expiry);
-          provider.syncSubscriptions();   // a freshly loaded chain may change the contracts to stream
-          return payload;
-        });
-        await sendCachedJson(request, response, config, cached);
+        const payload = await market.getBootstrap(expiry);
+        provider.syncSubscriptions();   // a freshly loaded chain may change the contracts to stream
+        await sendLargeJson(request, response, config, payload);
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/v1/candles") {
@@ -370,8 +321,7 @@ export function createRequestHandler({ config, auth, market, provider, hub }) {
           sendJson(response, config, 400, { error: "invalid_date_range" });
           return;
         }
-        const cached = await responseCache.get(`candles:${from}:${to}`, () => market.getCandles(from, to));
-        await sendCachedJson(request, response, config, cached);
+        await sendLargeJson(request, response, config, await market.getCandles(from, to));
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/v1/stream") {

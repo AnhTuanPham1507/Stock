@@ -11,10 +11,6 @@ try{
   localStorage.removeItem("poly_key_spyflow");
   localStorage.removeItem("massive_opt_key");
   localStorage.removeItem("spyflow_key_bundle_version");
-  // Flow Force was removed; clear its saved preferences and per-expiry ledgers.
-  localStorage.removeItem("options_swift_flow_force");
-  localStorage.removeItem("options_swift_flow_force_len");
-  for(let i=localStorage.length-1;i>=0;i--){const key=localStorage.key(i);if(key&&key.includes("options_swift_flow_force_v1:"))localStorage.removeItem(key);}
 }catch(_){}
 let API_KEY = "server-managed";
 let MASSIVE_KEY = "server-managed";
@@ -79,7 +75,7 @@ const UI_ACTIONS={
   clearCustomDrawings,fitTradingChart,loadTradingChart,focusChartWindow,
   closeChartWindow,toggleSwiftADX,toggleSwiftAutoDILines,toggleSwiftDISnap,
   toggleHammerPatterns,toggleSupplyDemand,toggleButterfly,setButterflyScale,
-  enableTradingChartLiveFollow,setChartBackground
+  setFlowForceLength,enableTradingChartLiveFollow,setChartBackground
 };
 
 function parseUiArgument(token,element){
@@ -200,7 +196,15 @@ let tvChartMode=localStorage.getItem("options_swift_chart_mode")==="heikin"?"hei
 let tvChartTheme=localStorage.getItem("options_swift_chart_background")==="white"?"white":"dark";
 let liveWallLevels={callPremium:null,putPremium:null,callPressure:null,putPressure:null,callGex:null,putGex:null};
 let gammaFlipState={price:null,netAtSpot:null,regime:"unavailable",distance:null,updatedAt:0,source:"gamma × OI"};
-const tvStudies={vwap:true,ema7:true,ema9:true,ema21:true,ema200:true,bb:true,levels:true,flow:true,profile:localStorage.getItem("options_swift_volume_profile")!=="0"};
+const tvStudies={vwap:true,ema7:true,ema9:true,ema21:true,ema200:true,bb:true,levels:true,flow:true,profile:localStorage.getItem("options_swift_volume_profile")!=="0",flowForce:localStorage.getItem("options_swift_flow_force")!=="0"};
+// ── FLOW FORCE · premium × |delta| weighted bullish/bearish pressure ─────────
+const FLOW_FORCE_LENGTHS=[1,5,10,15,20,30]; // 1 = per candle (each bar on its own)
+const FLOW_FORCE_STORE_PREFIX=dataKey("options_swift_flow_force_v1");
+const FLOW_FORCE_KEEP_SEC=6*24*3600;
+let flowForceLen=(()=>{try{const v=+localStorage.getItem("options_swift_flow_force_len");return FLOW_FORCE_LENGTHS.includes(v)?v:1;}catch(_){return 1;}})();
+let flowForceLedger=new Map(); // minute -> {bull,bear} weighted dollars where force = premium × |delta|
+let flowForceVersion=0,flowForceRefreshTimer=null,flowForcePersistTimer=null;
+let tvFlowForce={map:new Map(),len:flowForceLen,hasData:false}; // bar time -> {bull,bear,wBull,wBear,share}
 const tvColors={vwap:"#38bdf8",ema7:"#84cc16",ema9:"#facc15",ema21:"#a78bfa",ema200:"#f97316",bb:"#22d3ee"};
 let tapePrints = [];   // accumulated intraday prints [{ts,side,strike,price,size,prem,iv,delta,isNew}]
 let pressurePrints = []; // individual WS prints enriched with live NBBO direction
@@ -484,6 +488,7 @@ function diffAndAccumulate(contracts){
     }
     if(Date.now()-lastOptionTradeTs>=15000){
       recordCandleContracts(tradeMs,det.contract_type,size,prem);
+      flowForceRecord(tradeMs,prem,c.greeks?.delta,direction,"estimated");
     }
     tapePrints.unshift({
       ts:    tradeMs,
@@ -931,7 +936,9 @@ function changeExpiration(value){
   mergeChartFlowOrders(currentQualifyingChartFlowOrders());
   persistPressurePrints(previous);
   persistTape(previous);
+  clearTimeout(flowForcePersistTimer);flowForcePersistTimer=null;
   clearTimeout(candleContractPersistTimer);candleContractPersistTimer=null;
+  persistFlowForce(previous);
   persistCandleContractTotals(previous);
   localStorage.setItem(EXPIRY_STORAGE_KEY,value);
   if(input) input.value=value;
@@ -944,6 +951,7 @@ function changeExpiration(value){
   tapePrints=[];
   loadTape();
   pressurePrints=[];
+  loadFlowForce();
   loadCandleContractTotals();
   lastOptionTradeTs=0;
   pressurePrintIds.clear();
@@ -2749,7 +2757,93 @@ class OptionsSwiftCanvasChart{
   }
   _lineDash(style){return style===2?[6,4]:style===3?[2,4]:style===1?[10,5]:[];}
   _drawGrid(ctx,l){ctx.save();ctx.strokeStyle=this.options.grid?.horzLines?.color||"#111b29";ctx.lineWidth=1;for(let i=0;i<=6;i++){const y=l.top+l.height*i/6;ctx.beginPath();ctx.moveTo(l.left,y+.5);ctx.lineTo(l.right,y+.5);ctx.stroke();}ctx.strokeStyle=this.options.grid?.vertLines?.color||"#111b29";for(let i=0;i<=8;i++){const x=l.left+l.width*i/8;ctx.beginPath();ctx.moveTo(x+.5,l.top);ctx.lineTo(x+.5,l.bottom);ctx.stroke();}ctx.restore();}
-  _drawHistogram(ctx,series,l,overlay=false){const {first,last}=this._visibleIndexes();let max=0;for(const p of series.data){const i=this._indexForTime(p.time);if(i>=first&&i<=last)max=Math.max(max,Number(p.value)||0);}if(!max)return;const range=this.getVisibleLogicalRange(),step=l.width/Math.max(1,range.to-range.from+1),base=l.bottom,height=overlay?l.height*0.22:l.height;for(const p of series.data){const i=this._indexForTime(p.time);if(i<first||i>last)continue;const value=Math.max(0,Number(p.value)||0),h=Math.max(1,value/max*height),x=this._xForIndex(i),w=Math.max(1,Math.min(18,step*.72));ctx.fillStyle=p.color||series.options.color||"rgba(56,189,248,.45)";ctx.fillRect(x-w/2,base-h,w,h);}}
+  _drawHistogram(ctx,series,l,overlay=false){const {first,last}=this._visibleIndexes();let max=0;for(const p of series.data){const i=this._indexForTime(p.time);if(i>=first&&i<=last)max=Math.max(max,Number(p.value)||0);}if(!max)return;const range=this.getVisibleLogicalRange(),step=l.width/Math.max(1,range.to-range.from+1),base=l.bottom,height=overlay?l.height*(this._flowForceActive()?0.07:0.22):l.height;for(const p of series.data){const i=this._indexForTime(p.time);if(i<first||i>last)continue;const value=Math.max(0,Number(p.value)||0),h=Math.max(1,value/max*height),x=this._xForIndex(i),w=Math.max(1,Math.min(18,step*.72));ctx.fillStyle=p.color||series.options.color||"rgba(56,189,248,.45)";ctx.fillRect(x-w/2,base-h,w,h);}}
+  _flowForceActive(){return !!(this.showFlowForce&&this.flowForce&&this.flowForce.hasData);}
+  _flowForceZone(l){const top=l.bottom-l.height*.35,bottom=l.bottom-l.height*.08;return{top,bottom,height:Math.max(24,bottom-top)};}
+  _drawFlowForce(ctx,l){
+    if(!this._flowForceActive())return;
+    const ff=this.flowForce,data=this._timeline();if(!data.length)return;
+    const {first,last}=this._visibleIndexes(),runs=[];let run=null;
+    for(let i=Math.max(0,first-1);i<=Math.min(data.length-1,last+1);i++){
+      const row=ff.map.get(Number(data[i].time));
+      if(row&&Number.isFinite(row.share)){if(!run){run=[];runs.push(run);}run.push({x:this._xForIndex(i),share:row.share});}
+      else run=null;
+    }
+    if(!runs.length)return;
+    let dev=0;for(const r of runs)for(const p of r)dev=Math.max(dev,Math.abs(p.share-50));
+    const half=Math.max(5,Math.min(50,Math.ceil(dev*1.1)+1)),z=this._flowForceZone(l),centre=z.top+z.height/2;
+    const yFor=share=>z.top+(50+half-share)/(2*half)*z.height;
+    const bullCol="#3dd0e6",bearCol="#f0868c";
+    ctx.save();ctx.beginPath();ctx.rect(l.left,l.top,l.width,l.height);ctx.clip();
+    // scale: faint grid + % labels, dotted 50% line
+    const step=half<=8?2:half<=15?5:half<=30?10:20;
+    ctx.font="700 9px 'Courier New',monospace";ctx.textBaseline="alphabetic";
+    for(let v=Math.ceil((50-half)/step)*step;v<=50+half;v+=step){
+      const y=Math.round(yFor(v))+.5;
+      ctx.strokeStyle=v===50?"rgba(148,163,184,.26)":"rgba(148,163,184,.07)";ctx.lineWidth=1;ctx.setLineDash(v===50?[2,4]:[]);
+      ctx.beginPath();ctx.moveTo(l.left,y);ctx.lineTo(l.right,y);ctx.stroke();ctx.setLineDash([]);
+      ctx.fillStyle="rgba(159,180,200,.38)";ctx.fillText(`${v}%`,l.left+4,y-2);
+    }
+    // smooth Catmull-Rom → bezier through a run of points
+    const smooth=pts=>{for(let k=0;k<pts.length-1;k++){const p0=pts[k-1]||pts[k],p1=pts[k],p2=pts[k+1],p3=pts[k+2]||p2;ctx.bezierCurveTo(p1.x+(p2.x-p0.x)/6,p1.y+(p2.y-p0.y)/6,p2.x-(p3.x-p1.x)/6,p2.y-(p3.y-p1.y)/6,p2.x,p2.y);}};
+    for(const r of runs){
+      const bull=r.map(p=>({x:p.x,y:yFor(p.share)})),bear=bull.map(p=>({x:p.x,y:2*centre-p.y}));
+      if(bull.length>1){
+        ctx.beginPath();ctx.moveTo(bull[0].x,bull[0].y);smooth(bull);
+        const rb=bear.slice().reverse();ctx.lineTo(rb[0].x,rb[0].y);smooth(rb);ctx.closePath();
+        ctx.fillStyle="rgba(248,113,113,.12)";ctx.fill();
+      }
+      ctx.lineWidth=1.7;ctx.lineJoin="round";ctx.lineCap="round";
+      for(const [pts,color] of [[bear,bearCol],[bull,bullCol]]){
+        ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(pts[0].x,pts[0].y);
+        if(pts.length>1)smooth(pts);else ctx.lineTo(pts[0].x+.01,pts[0].y);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+  _drawFlowForceLegend(ctx,l){
+    if(this.showFlowForce&&this.flowForce&&this.flowForce.map.size&&!this.flowForce.hasData){
+      const text=`BULL/BEAR ${this.flowForce.len===1?"BAR":this.flowForce.len+" BARS"} · waiting for option trades · LIVE WS preferred · REST snapshot fallback enabled`,z=this._flowForceZone(l);
+      ctx.save();ctx.font="800 10px 'Courier New',monospace";ctx.textBaseline="alphabetic";
+      const w=Math.min(l.width-12,ctx.measureText(text).width+10);
+      ctx.fillStyle="rgba(7,11,18,.72)";ctx.fillRect(l.left+6,z.top-17,w,15);ctx.fillStyle="#7f93a8";ctx.fillText(text,l.left+11,z.top-6,Math.max(10,w-10));ctx.restore();
+      return;
+    }
+    if(!this._flowForceActive())return;
+    const ff=this.flowForce,data=this._timeline();if(!data.length)return;
+    let index=data.length-1;
+    if(this.pointer&&!this.drag&&!this.editDrag&&this.pointer.x>=l.left&&this.pointer.x<=l.right&&this.pointer.y>=l.top&&this.pointer.y<=l.bottom){
+      const r=this.getVisibleLogicalRange();
+      index=Math.max(0,Math.min(data.length-1,Math.round(r.from+((this.pointer.x-l.left)/l.width)*(r.to-r.from))));
+    }
+    let row=ff.map.get(Number(data[index]?.time));
+    if(!row)for(let i=data.length-1;i>=0;i--){const r=ff.map.get(Number(data[i].time));if(r){row=r;break;}}
+    if(!row)return;
+    const fmt=v=>{const n=Math.abs(Number(v)||0);return n>=1e6?`$${(n/1e6).toFixed(2)}M`:n>=1e3?`$${(n/1e3).toFixed(0)}K`:`$${Math.round(n)}`;};
+    const net=row.wBull-row.wBear,total=row.wBull+row.wBear,score=total>0?100*net/total:0;
+    const barNet=row.bull-row.bear,barTotal=row.bull+row.bear,barScore=barTotal>0?100*barNet/barTotal:0,pos="#3dd0e6",neg="#f0868c",dim="#7f93a8";
+    const scoreFmt=v=>`${v>0?"+":""}${v.toFixed(1)}`;
+    const perBar=ff.len===1,src=row.wLive>0?"LIVE":row.wEstimated>0?"ESTIMATED":"WAIT",title=(perBar?"BAR":ff.len+" BARS")+` · ${src}`;
+    const parts=[[title,null,pos],["BULL ",fmt(row.wBull),pos],["BEAR ",fmt(row.wBear),neg],["SCORE ",scoreFmt(score),score<0?neg:pos]];
+    if(!perBar)parts.push(["BAR ",`${fmt(row.bull)} / ${fmt(row.bear)}`,"#d8e6f5"],["BAR SCORE ",scoreFmt(barScore),barScore<0?neg:pos]);
+    ctx.save();ctx.font="800 10px 'Courier New',monospace";ctx.textBaseline="alphabetic";ctx.textAlign="left";
+    const gap=14,widths=parts.map(([a,b])=>ctx.measureText(a).width+(b?ctx.measureText(b).width:0));
+    const avail=l.width-16;let lines=[[]],lineW=0;
+    parts.forEach((p,i)=>{const w=widths[i]+(lines[lines.length-1].length?gap:0);if(lineW+w>avail&&lines[lines.length-1].length){lines.push([]);lineW=0;}lines[lines.length-1].push(i);lineW+=widths[i]+(lines[lines.length-1].length>1?gap:0);});
+    const z=this._flowForceZone(l),lh=13,boxH=lines.length*lh+4,boxTop=Math.max(l.top+2,z.top-boxH-2);
+    const boxW=Math.min(avail,Math.max(...lines.map(ln=>ln.reduce((s,i,k)=>s+widths[i]+(k?gap:0),0))))+10;
+    ctx.fillStyle="rgba(7,11,18,.72)";ctx.fillRect(l.left+6,boxTop,boxW,boxH);
+    lines.forEach((ln,row_i)=>{
+      let x=l.left+11;const y=boxTop+lh*(row_i+1)-1;
+      ln.forEach((i,k)=>{
+        if(k)x+=gap;const [label,value,color]=parts[i];
+        if(value==null){ctx.fillStyle=color;ctx.fillText(label,x,y);x+=widths[i];}
+        else{ctx.fillStyle=dim;ctx.fillText(label,x,y);x+=ctx.measureText(label).width;ctx.fillStyle=color;ctx.fillText(value,x,y);x+=ctx.measureText(value).width;}
+      });
+    });
+    ctx.restore();
+  }
   _drawVolumeProfile(ctx,series,l){
     if(!this.showVolumeProfile||!series?.data?.length)return;
     const {first,last}=this._visibleIndexes(),visible=series.data.slice(first,last+1).filter(bar=>Number(bar.volume)>0&&Number.isFinite(Number(bar.low))&&Number.isFinite(Number(bar.high)));
@@ -3049,7 +3143,7 @@ class OptionsSwiftCanvasChart{
     ctx.restore();
   }
   render(){if(this.frame!=null)return;const raf=globalThis.requestAnimationFrame||((fn)=>setTimeout(fn,16));this.frame=raf(()=>{this.frame=null;this._renderNow();});}
-  _renderNow(){if(!this.ctx||!this.width||!this.height)return;const ctx=this.ctx,l=this._layout();ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.fillStyle=this.options.layout?.background?.color||"#070b12";ctx.fillRect(0,0,this.width,this.height);this._drawGrid(ctx,l);const candles=this.series.find(s=>s.type==="candles"),hist=this.series.filter(s=>s.type==="histogram");for(const s of hist.filter(s=>s.options.priceScaleId==="flow-volume"))this._drawHistogram(ctx,s,l,true);this._drawSupplyDemand(ctx,l);if(candles)this._drawCandles(ctx,candles,l);for(const s of this.series.filter(s=>s.type==="line"))this._drawLineSeries(ctx,s,l);this._drawHarmonics(ctx,l);this._drawSupplyDemandSignals(ctx,l);if(candles)this._drawVolumeProfile(ctx,candles,l);if(!candles)for(const s of hist.filter(s=>s.options.priceScaleId!=="flow-volume"))this._drawHistogram(ctx,s,l,false);this._drawPriceLines(ctx,l);this._drawDrawings(ctx);this._drawAxes(ctx,l);this._drawCrosshair(ctx,l);if(!this._timeline().length){ctx.fillStyle=this.options.layout?.textColor||"#647a91";ctx.font="700 12px 'Courier New',monospace";ctx.fillText("Waiting for Massive candle data…",18,38);}}
+  _renderNow(){if(!this.ctx||!this.width||!this.height)return;const ctx=this.ctx,l=this._layout();ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.fillStyle=this.options.layout?.background?.color||"#070b12";ctx.fillRect(0,0,this.width,this.height);this._drawGrid(ctx,l);const candles=this.series.find(s=>s.type==="candles"),hist=this.series.filter(s=>s.type==="histogram");for(const s of hist.filter(s=>s.options.priceScaleId==="flow-volume"))this._drawHistogram(ctx,s,l,true);this._drawSupplyDemand(ctx,l);this._drawFlowForce(ctx,l);if(candles)this._drawCandles(ctx,candles,l);for(const s of this.series.filter(s=>s.type==="line"))this._drawLineSeries(ctx,s,l);this._drawHarmonics(ctx,l);this._drawSupplyDemandSignals(ctx,l);if(candles)this._drawVolumeProfile(ctx,candles,l);this._drawFlowForceLegend(ctx,l);if(!candles)for(const s of hist.filter(s=>s.options.priceScaleId!=="flow-volume"))this._drawHistogram(ctx,s,l,false);this._drawPriceLines(ctx,l);this._drawDrawings(ctx);this._drawAxes(ctx,l);this._drawCrosshair(ctx,l);if(!this._timeline().length){ctx.fillStyle=this.options.layout?.textColor||"#647a91";ctx.font="700 12px 'Courier New',monospace";ctx.fillText("Waiting for Massive candle data…",18,38);}}
 }
 
 
@@ -4167,6 +4261,116 @@ function flowHistogramData(data=buildFlowTapeVolumeData()){
   return points;
 }
 function refreshFlowVolumeSeries(){if(tvFlowVolume)tvFlowVolume.setData(tvStudies.flow?flowHistogramData():[]);}
+// ── FLOW FORCE ────────────────────────────────────────────────────────────────
+// Every live options-WS print that the NBBO classifier marks BULLISH (call ASK BUY / put BID SELL)
+// or BEARISH (put ASK BUY / call BID SELL) is added to a per-minute contract ledger. The ledger is
+// kept per expiration in localStorage so the ribbon survives reloads, then re-bucketed to whatever
+// candle timeframe is showing. Ribbon = bullish share of the last N bars' contracts.
+function flowForceStoreKey(expiry=getSelectedExpiry()){return `${FLOW_FORCE_STORE_PREFIX}:${expiry}`;}
+function flowForceRecord(tsMs,premium,delta,direction,source="live"){
+  if(CHART_WINDOW_MODE)return;
+  if(direction!=="BULLISH"&&direction!=="BEARISH")return;
+  const prem=Math.max(0,Number(premium)||0),d=Math.abs(Number(delta)),ms=tapeTsMs(tsMs);
+  // Exact Options Swift formula: Trade Force = Premium × |Delta|.
+  // If the chain snapshot has not supplied delta yet, wait rather than inventing a weight.
+  if(!prem||!Number.isFinite(d)||d<=0||!Number.isFinite(ms)||ms<=0)return;
+  const force=prem*Math.min(1,d);
+  const minute=Math.floor(ms/60000)*60;
+  let bucket=flowForceLedger.get(minute);
+  if(!bucket){bucket={bull:0,bear:0,live:0,estimated:0};flowForceLedger.set(minute,bucket);}
+  if(direction==="BULLISH")bucket.bull+=force;else bucket.bear+=force;
+  if(source==="estimated")bucket.estimated=(bucket.estimated||0)+force;else bucket.live=(bucket.live||0)+force;
+  flowForceVersion++;
+  scheduleFlowForceRefresh();
+  scheduleFlowForcePersist();
+}
+function scheduleFlowForcePersist(){
+  if(CHART_WINDOW_MODE||flowForcePersistTimer)return;
+  flowForcePersistTimer=setTimeout(()=>{flowForcePersistTimer=null;persistFlowForce();},2000);
+}
+function persistFlowForce(expiry=getSelectedExpiry()){
+  if(CHART_WINDOW_MODE)return;
+  try{
+    const key=flowForceStoreKey(expiry),cutoff=Math.floor(Date.now()/1000)-FLOW_FORCE_KEEP_SEC;
+    // A second dashboard tab sees the identical feed, so merge by max per minute instead of overwriting.
+    const raw=localStorage.getItem(key);
+    if(raw){
+      for(const row of (JSON.parse(raw)?.rows||[])){
+        const t=Number(row?.[0]),bull=Number(row?.[1])||0,bear=Number(row?.[2])||0,live=Number(row?.[3])||0,estimated=Number(row?.[4])||0;
+        if(!Number.isFinite(t)||t<cutoff)continue;
+        const cur=flowForceLedger.get(t);
+        if(!cur)flowForceLedger.set(t,{bull,bear,live,estimated});else{cur.bull=Math.max(cur.bull,bull);cur.bear=Math.max(cur.bear,bear);cur.live=Math.max(cur.live||0,live);cur.estimated=Math.max(cur.estimated||0,estimated);}
+      }
+    }
+    for(const t of [...flowForceLedger.keys()])if(t<cutoff)flowForceLedger.delete(t);
+    const rows=[...flowForceLedger.entries()].sort((a,b)=>a[0]-b[0]).map(([t,v])=>[t,v.bull,v.bear,v.live||0,v.estimated||0]);
+    localStorage.setItem(key,JSON.stringify({savedAt:Date.now(),rows}));
+  }catch(e){console.warn("Bull/Bear ribbon persistence skipped",e);}
+}
+function loadFlowForce(){
+  if(CHART_WINDOW_MODE)return;
+  flowForceLedger=new Map();
+  try{
+    const raw=localStorage.getItem(flowForceStoreKey()),cutoff=Math.floor(Date.now()/1000)-FLOW_FORCE_KEEP_SEC;
+    for(const row of (raw?JSON.parse(raw)?.rows:[])||[]){
+      const t=Number(row?.[0]),bull=Number(row?.[1])||0,bear=Number(row?.[2])||0,live=Number(row?.[3])||0,estimated=Number(row?.[4])||0;
+      if(Number.isFinite(t)&&t>=cutoff&&(bull||bear))flowForceLedger.set(t,{bull,bear,live,estimated});
+    }
+  }catch(e){console.warn("Unable to restore Bull/Bear ribbon history",e);}
+  flowForceVersion++;
+  scheduleFlowForceRefresh();
+}
+function serializeFlowForce(){return [...flowForceLedger.entries()].map(([t,v])=>[t,v.bull,v.bear,v.live||0,v.estimated||0]);}
+function flowForceEntry(r){
+  if(!Array.isArray(r)||!Number.isFinite(Number(r[0])))return null;
+  return[Number(r[0]),{bull:Math.max(0,Number(r[1])||0),bear:Math.max(0,Number(r[2])||0),live:Math.max(0,Number(r[3])||0),estimated:Math.max(0,Number(r[4])||0)}];
+}
+function receiveFlowForce(rows){
+  flowForceLedger=new Map((Array.isArray(rows)?rows:[]).map(flowForceEntry).filter(Boolean));
+}
+function buildFlowForceRows(){
+  const span=Math.max(1,Number(tvTimeframe)||1)*60,len=flowForceLen,per=new Map();
+  for(const [minute,v] of flowForceLedger){
+    const key=Math.floor(minute/span)*span;let b=per.get(key);
+    if(!b){b={bull:0,bear:0,live:0,estimated:0};per.set(key,b);}
+    b.bull+=v.bull;b.bear+=v.bear;b.live+=v.live||0;b.estimated+=v.estimated||0;
+  }
+  const rows=new Map(),win=[];let wBull=0,wBear=0,wLive=0,wEstimated=0,prev=null;
+  for(const bar of tvBars){
+    if(prev!=null&&bar.time-prev>4*3600){win.length=0;wBull=0;wBear=0;wLive=0;wEstimated=0;} // new session: restart the lookback
+    prev=bar.time;
+    const b=per.get(bar.time)||{bull:0,bear:0,live:0,estimated:0};
+    win.push(b);wBull+=b.bull;wBear+=b.bear;wLive+=b.live||0;wEstimated+=b.estimated||0;
+    if(win.length>len){const old=win.shift();wBull-=old.bull;wBear-=old.bear;wLive-=old.live||0;wEstimated-=old.estimated||0;}
+    const total=wBull+wBear;
+    const score=total>0?100*(wBull-wBear)/total:null; // normalized Flow Force: -100 bearish to +100 bullish
+    rows.set(bar.time,{time:bar.time,bull:b.bull,bear:b.bear,wBull,wBear,wLive,wEstimated,score,share:Number.isFinite(score)?50+score/2:null});
+  }
+  return rows;
+}
+function scheduleFlowForceRefresh(){
+  if(flowForceRefreshTimer)return;
+  flowForceRefreshTimer=setTimeout(()=>{flowForceRefreshTimer=null;refreshFlowForceSeries();},120);
+}
+function refreshFlowForceNow(){
+  if(flowForceRefreshTimer){clearTimeout(flowForceRefreshTimer);flowForceRefreshTimer=null;}
+  refreshFlowForceSeries();
+}
+function refreshFlowForceSeries(){
+  if(!CHART_WINDOW_MODE&&isChartWindowOpen()){scheduleChartWindowFlowSync();return;}
+  const map=tvStudies.flowForce?buildFlowForceRows():new Map();let hasData=false;
+  for(const r of map.values())if(Number.isFinite(r.share)){hasData=true;break;}
+  tvFlowForce={map,len:flowForceLen,hasData};
+  if(tvChart){tvChart.showFlowForce=!!tvStudies.flowForce;tvChart.flowForce=tvFlowForce;tvChart.render();}
+}
+function setFlowForceLength(value,silent=false){
+  const next=Number(value);if(!FLOW_FORCE_LENGTHS.includes(next))return;
+  flowForceLen=next;
+  try{localStorage.setItem("options_swift_flow_force_len",String(next));}catch(_){}
+  const select=document.getElementById("tv-flowforce-len");if(select)select.value=String(next);
+  refreshFlowForceSeries();
+  if(!silent){if(CHART_WINDOW_MODE)sendChartWindowCommand("flowForceLen",next);else if(isChartWindowOpen())scheduleChartWindowSync(true);}
+}
 function flowOutcomeForDirection(time,bias){
   const horizon=Math.max(15,tvTimeframe);
   if(bias!=="BULLISH"&&bias!=="BEARISH")return{bias:"UNCLEAR",horizon,pending:false,movePct:null,followed:null};
@@ -4355,10 +4559,10 @@ function applyTradingChartData(fit=false){
   if(!CHART_WINDOW_MODE&&isChartWindowOpen()){scheduleChartWindowSync(true);return;}
   cancelTradingChartTickFlush(); // this full redraw already includes every pending tick
   tvDisplayBars=buildTradingDisplayBars();
-  tvChart.showVolumeProfile=tvStudies.profile;
+  tvChart.showVolumeProfile=tvStudies.profile;tvChart.showFlowForce=!!tvStudies.flowForce;
   tvCandles.setData(tvDisplayBars.map(({time,open,high,low,close,volume})=>({time,open,high,low,close,volume:Number(volume)||0})));
   tvVolume.setData(tvDisplayBars.map(b=>({time:b.time,value:b.volume,color:b.close>=b.open?"rgba(38,166,154,.55)":"rgba(239,83,80,.55)"})));
-  refreshFlowVolumeSeries();
+  refreshFlowVolumeSeries();refreshFlowForceSeries();
   const d=studyData(tvBars);
   tvVwap.setData(tvStudies.vwap?d.vwap:[]);tvEma7.setData(tvStudies.ema7?d.ema7:[]);tvEma9.setData(tvStudies.ema9?d.ema9:[]);tvEma21.setData(tvStudies.ema21?d.ema21:[]);tvEma200.setData(tvStudies.ema200?d.ema200:[]);
   tvBbUpper.setData(tvStudies.bb?d.bb.upper:[]);tvBbMiddle.setData(tvStudies.bb?d.bb.middle:[]);tvBbLower.setData(tvStudies.bb?d.bb.lower:[]);
@@ -4414,6 +4618,7 @@ function flushTradingChartTicks(){
     tvVolume.update({time:displayBar.time,value:displayBar.volume,color:displayBar.close>=displayBar.open?"rgba(38,166,154,.55)":"rgba(239,83,80,.55)"});
   }
   tvDisplayBars.length=tvBars.length;
+  if(tvStudies.flowForce&&!tvFlowForce.map.has(tvBars[tvBars.length-1].time))refreshFlowForceNow(); // new candle: ribbon gets its slot in the same frame
   scheduleFlowCandleLabels();
   if(tvStudies.vwap||tvStudies.ema7||tvStudies.ema9||tvStudies.ema21||tvStudies.ema200||tvStudies.bb){
     const d=lastStudyPoints(tvBars);
@@ -4470,6 +4675,7 @@ function toggleChartStudy(name,btn){
     // intentionally return early while a detached chart window is open.
     if(tvChart){tvChart.showVolumeProfile=enabled;tvChart.render();}
   }
+  if(name==="flowForce")try{localStorage.setItem("options_swift_flow_force",enabled?"1":"0");}catch(_){}
   applyTradingChartData(false);
   if(CHART_WINDOW_MODE)sendChartWindowCommand("study",{name,value:enabled});
   else if(isChartWindowOpen())scheduleChartWindowSync(true);
@@ -4562,12 +4768,12 @@ function chartWindowLargeOrders(){
 function chartWindowFlowDigest(orders){
   const levels=Object.values(liveWallLevels).map(v=>Number.isFinite(+v)?+v:"").join(":");
   const rawHead=tapePrints[0],rawDigest=rawHead?`${tapeTsMs(rawHead.ts)}:${rawHead.side}:${rawHead.size}:${tapePrints.length}`:`empty:${tapePrints.length}`;
-  return `${chartFlowMinPremium}|${levels}|${rawDigest}|${orders.length}|${orders.slice(0,32).map(o=>`${o.chartFlowId}:${o.prem}:${o.size}:${o.printCount}:${o.capturedAt}`).join("|")}|q${orders.slice(0,400).reduce((a,o)=>a+(o.liveBid||0)*7+(o.liveAsk||0)*13,0).toFixed(2)}`;
+  return `${chartFlowMinPremium}|ff${flowForceVersion}|${levels}|${rawDigest}|${orders.length}|${orders.slice(0,32).map(o=>`${o.chartFlowId}:${o.prem}:${o.size}:${o.printCount}:${o.capturedAt}`).join("|")}|q${orders.slice(0,400).reduce((a,o)=>a+(o.liveBid||0)*7+(o.liveAsk||0)*13,0).toFixed(2)}`;
 }
 function sendChartWindowSnapshot(){
   if(!isChartWindowOpen())return;
-  const {largeOrders,candleContractTotals}=rememberChartWindowFlow(chartWindowFlowState());
-  postChartWindowMessage(chartExternalWindow,{type:"OPTIONS_SWIFT_CHART_SNAPSHOT",bars:tvBars,largeOrders,candleContractTotals,timeframe:tvTimeframe,chartMode:tvChartMode,chartTheme:tvChartTheme,flowMarkMinPremium:chartFlowMinPremium,studies:{...tvStudies},colors:{...tvColors},liveWallLevels:{...liveWallLevels},gammaFlip:levelFromText("gex-flip"),gammaFlipState:{...gammaFlipState},spyPrice,supplyDemandEnabled:tvSupplyDemandEnabled,supplyDemandSignals:tvSupplyDemandSignals,sdGexContext});
+  const {largeOrders,candleContractTotals,flowForce}=rememberChartWindowFlow(chartWindowFlowState());
+  postChartWindowMessage(chartExternalWindow,{type:"OPTIONS_SWIFT_CHART_SNAPSHOT",bars:tvBars,largeOrders,candleContractTotals,flowForce,flowForceLen,timeframe:tvTimeframe,chartMode:tvChartMode,chartTheme:tvChartTheme,flowMarkMinPremium:chartFlowMinPremium,studies:{...tvStudies},colors:{...tvColors},liveWallLevels:{...liveWallLevels},gammaFlip:levelFromText("gex-flip"),gammaFlipState:{...gammaFlipState},spyPrice,supplyDemandEnabled:tvSupplyDemandEnabled,supplyDemandSignals:tvSupplyDemandSignals,sdGexContext});
 }
 function scheduleChartWindowSync(immediate=false){
   if(!isChartWindowOpen())return;
@@ -4595,6 +4801,7 @@ const CHART_WINDOW_FLOW_SYNC_MS=750,CHART_WINDOW_FULL_RESYNC_MS=60000;
 // Only fields the popup draws. Live quotes and capturedAt are deliberately left out.
 function chartFlowOrderSig(o){return `${o.ts}|${o.prem}|${o.size}|${o.price}|${o.printCount}|${o.orderType}`;}
 function candleTotalsSig(r){return `${r.callContracts}|${r.putContracts}|${r.callPremium}|${r.putPremium}|${r.prints}`;}
+function flowForceRowSig(r){return r.join("|");}
 function diffKeyedRows(previous,rows,keyOf,sigOf){
   const next=new Map(),upserts=[],removed=[];
   for(const row of rows){const key=keyOf(row),sig=sigOf(row);next.set(key,sig);if(previous.get(key)!==sig)upserts.push(row);}
@@ -4602,12 +4809,13 @@ function diffKeyedRows(previous,rows,keyOf,sigOf){
   return{next,upserts,removed};
 }
 function chartWindowFlowState(){
-  return{largeOrders:chartWindowLargeOrders(),candleContractTotals:serializeCandleContractTotals()};
+  return{largeOrders:chartWindowLargeOrders(),candleContractTotals:serializeCandleContractTotals(),flowForce:serializeFlowForce()};
 }
 function rememberChartWindowFlow(state){
   chartWindowSent={
     orders:new Map(state.largeOrders.map(o=>[o.chartFlowId,chartFlowOrderSig(o)])),
     totals:new Map(state.candleContractTotals.map(r=>[r.time,candleTotalsSig(r)])),
+    force:new Map(state.flowForce.map(r=>[r[0],flowForceRowSig(r)])),
     minPremium:chartFlowMinPremium,levels:JSON.stringify(liveWallLevels),at:Date.now()
   };
   return state;
@@ -4620,11 +4828,12 @@ function chartWindowFlowMessage(state){
   const sent=chartWindowSent,levels=JSON.stringify(liveWallLevels);
   const orders=diffKeyedRows(sent.orders,state.largeOrders,o=>o.chartFlowId,chartFlowOrderSig);
   const totals=diffKeyedRows(sent.totals,state.candleContractTotals,r=>r.time,candleTotalsSig);
-  const changed=[orders,totals].some(d=>d.upserts.length||d.removed.length)||sent.minPremium!==chartFlowMinPremium||sent.levels!==levels;
+  const force=diffKeyedRows(sent.force,state.flowForce,r=>r[0],flowForceRowSig);
+  const changed=[orders,totals,force].some(d=>d.upserts.length||d.removed.length)||sent.minPremium!==chartFlowMinPremium||sent.levels!==levels;
   if(!changed)return null;
-  chartWindowSent={orders:orders.next,totals:totals.next,minPremium:chartFlowMinPremium,levels,at:sent.at};
+  chartWindowSent={orders:orders.next,totals:totals.next,force:force.next,minPremium:chartFlowMinPremium,levels,at:sent.at};
   const delta=d=>({upserts:d.upserts,removed:d.removed});
-  return{type:"OPTIONS_SWIFT_CHART_FLOW_SYNC",delta:true,largeOrders:delta(orders),candleContractTotals:delta(totals),flowMarkMinPremium:chartFlowMinPremium,liveWallLevels:{...liveWallLevels}};
+  return{type:"OPTIONS_SWIFT_CHART_FLOW_SYNC",delta:true,largeOrders:delta(orders),candleContractTotals:delta(totals),flowForce:delta(force),flowMarkMinPremium:chartFlowMinPremium,liveWallLevels:{...liveWallLevels}};
 }
 function sendChartWindowFlowSync(force=false){
   if(!isChartWindowOpen())return;
@@ -4646,6 +4855,8 @@ function postChartWindowMessage(target,message){
 function sendChartWindowCommand(command,value){if(CHART_WINDOW_MODE&&window.opener&&!window.opener.closed)postChartWindowMessage(window.opener,{type:"OPTIONS_SWIFT_CHART_COMMAND",command,value});}
 function receiveChartWindowSnapshot(data){
   lastOpenerFlowSyncAt=Date.now();
+  receiveFlowForce(data.flowForce);
+  if(FLOW_FORCE_LENGTHS.includes(+data.flowForceLen)){flowForceLen=+data.flowForceLen;const ffSel=document.getElementById("tv-flowforce-len");if(ffSel)ffSel.value=String(flowForceLen);}
   const shouldFit=!tvBars.length||tvTimeframe!==+data.timeframe;
   tvBars=Array.isArray(data.bars)?data.bars:[];tvTimeframe=+data.timeframe||1;tvLoadedTf=tvTimeframe;tvChartMode=data.chartMode==="heikin"?"heikin":"candles";tvChartTheme=data.chartTheme==="white"?"white":"dark";if(data.sdGexContext)sdGexContext=data.sdGexContext;if(data.gammaFlipState)gammaFlipState=data.gammaFlipState;
   if(FLOW_MARK_PREMIUM_LEVELS.has(+data.flowMarkMinPremium))chartFlowMinPremium=+data.flowMarkMinPremium;
@@ -4678,10 +4889,12 @@ function receiveChartWindowFlowSync(data){
   chartFlowVersion++;flowVolumeCache=null; // invalidate flow-mark cache so new orders draw immediately
   if(data.delta)applyKeyedDelta(tvCandleContractTotals,data.candleContractTotals,candleContractTotalsEntry,Number);
   else receiveCandleContractTotals(data.candleContractTotals);
+  if(data.delta)applyKeyedDelta(flowForceLedger,data.flowForce,flowForceEntry,Number);
+  else receiveFlowForce(data.flowForce);
   tapeGroupedCache=[...chartFlowOrders];tapeGroupedCacheAt=Date.now();tapeGroupedDirty=false;tapePrints=[];
   setChartFlowStorageStatus(`● ${chartFlowOrders.length.toLocaleString()} stored $200K+ order${chartFlowOrders.length===1?"":"s"} · synced from dashboard`,"#34d399");
   const flowSelect=document.getElementById("tv-flow-premium-select");if(flowSelect)flowSelect.value=String(chartFlowMinPremium);
-  refreshFlowVolumeSeries();scheduleFlowCandleLabels();refreshChartLevels();
+  refreshFlowVolumeSeries();refreshFlowForceSeries();scheduleFlowCandleLabels();refreshChartLevels();
 }
 async function handleChartWindowMessage(event){
   if(event.origin!==location.origin)return;
@@ -4708,6 +4921,7 @@ async function handleChartWindowMessage(event){
   else if(data.command==="study"&&data.value?.name in tvStudies){tvStudies[data.value.name]=!!data.value.value;scheduleChartWindowSync(true);}
   else if(data.command==="supplyDemand"){tvSupplyDemandEnabled=!!data.value;refreshSupplyDemandZones();scheduleChartWindowSync(true);}
   else if(data.command==="flowPremium"&&FLOW_MARK_PREMIUM_LEVELS.has(+data.value)){setChartFlowMinPremium(+data.value,true);scheduleChartWindowSync(true);}
+  else if(data.command==="flowForceLen"&&FLOW_FORCE_LENGTHS.includes(+data.value)){setFlowForceLength(+data.value,true);scheduleChartWindowSync(true);}
   else if(data.command==="color"&&data.value?.name in tvColors){tvColors[data.value.name]=data.value.color;scheduleChartWindowSync(true);}
   else if(data.command==="background"){setChartBackground(data.value,true);scheduleChartWindowSync(true);}
 }
@@ -4727,7 +4941,7 @@ function broadcastChartFlow(force=false){
   const largeOrders=chartWindowLargeOrders(),sig=chartWindowFlowDigest(largeOrders);
   if(!force&&sig===chartFlowBroadcastSig)return;
   chartFlowBroadcastSig=sig;
-  try{chartFlowChannel.postMessage({type:"flow",expiration:getSelectedExpiry(),largeOrders,candleContractTotals:serializeCandleContractTotals(),liveWallLevels:{...liveWallLevels},sentAt:Date.now()});}catch(e){console.warn("Chart flow broadcast skipped",e);}
+  try{chartFlowChannel.postMessage({type:"flow",expiration:getSelectedExpiry(),largeOrders,candleContractTotals:serializeCandleContractTotals(),flowForce:serializeFlowForce(),liveWallLevels:{...liveWallLevels},sentAt:Date.now()});}catch(e){console.warn("Chart flow broadcast skipped",e);}
 }
 function scheduleChartFlowBroadcast(force=false){
   if(CHART_WINDOW_MODE||!chartFlowChannel)return;
@@ -4743,9 +4957,10 @@ function receiveBroadcastChartFlow(m){
   setSyncedChartFlowOrders(m.largeOrders);chartFlowArchiveLoaded=true;
   chartFlowVersion++;flowVolumeCache=null;
   receiveCandleContractTotals(m.candleContractTotals);
+  receiveFlowForce(m.flowForce);
   tapeGroupedCache=[...chartFlowOrders];tapeGroupedCacheAt=Date.now();tapeGroupedDirty=false;tapePrints=[];
   setChartFlowStorageStatus(`● ${chartFlowOrders.length.toLocaleString()} stored $200K+ order${chartFlowOrders.length===1?"":"s"} · synced via channel`,"#34d399");
-  refreshFlowVolumeSeries();scheduleFlowCandleLabels();refreshChartLevels();
+  refreshFlowVolumeSeries();refreshFlowForceSeries();scheduleFlowCandleLabels();refreshChartLevels();
 }
 function initChartFlowChannel(){
   if(!("BroadcastChannel" in globalThis))return;
@@ -5111,6 +5326,7 @@ function handleMassiveTrade(msg){
   lastOptionTradeTs=Date.now();
   if(!cls.skip){
     recordCandleContracts(ts,type,size,prem);
+    flowForceRecord(ts,prem,c?.greeks?.delta,cls.direction,"live");
   }
   tapePrints.unshift({
     sym: msg.sym,
@@ -5427,6 +5643,7 @@ if(CHART_WINDOW_MODE){
   initExpirySelector();
   initPressureContinuity();
   loadTape();
+  loadFlowForce();
   loadCandleContractTotals();
   startTapeRetentionWatch();
   document.addEventListener("visibilitychange",()=>{if(!document.hidden){expireFlowTape(true);paintStrikeVolumeChart();}});
@@ -5459,7 +5676,7 @@ if(CHART_WINDOW_MODE){
     const status=document.getElementById("tape-status-filter"); if(status) status.value=tapeStatusFilter;
     renderFlowTape();
   });
-  window.addEventListener("pagehide",()=>{clearInterval(chartReconcileTimer);persistTape();persistChartFlowArchive();persistCandleContractTotals();});
+  window.addEventListener("pagehide",()=>{clearInterval(chartReconcileTimer);persistTape();persistChartFlowArchive();persistFlowForce();persistCandleContractTotals();});
   window.addEventListener("beforeunload",persistTape);
 }
 

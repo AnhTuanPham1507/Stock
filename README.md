@@ -8,7 +8,7 @@ This project migrates `Pop Up.html` into a standalone Node.js service. The brows
 - Provider credentials were removed from browser code and old key values are cleared from `localStorage`.
 - One shared stock WebSocket and one shared options WebSocket run in Node.
 - Option-chain and candle REST calls are cached and single-flight, with timeouts and bounded pagination.
-- `/api/v1/bootstrap` and `/api/v1/candles` responses are serialized and gzipped once and shared by all signed-in clients for `API_RESPONSE_CACHE_MS` (default 2000, `0` disables). Every request is still authorized; the `X-App-Cache` header shows `HIT` / `MISS`.
+- `/api/v1/bootstrap` and `/api/v1/candles` have no shared response cache: every request builds a fresh body (new `generatedAt`), gzipped when the client accepts it.
 - `Cross-Origin-Opener-Policy` is `unsafe-none` so the detached Chart window keeps `window.opener` and syncs with the dashboard instead of running a second chart.
 - Browser updates use one authenticated `/api/v1/stream` SSE connection with heartbeats, replay IDs, bounded queues, and slow-client eviction.
 - Option quotes are coalesced into 100 ms batches; trades and SPY ticks are pushed immediately.

@@ -50,36 +50,35 @@ test("keeps window.opener for the Chart popup (COOP unsafe-none)", () => withSer
   assert.equal(response.headers.get("cross-origin-opener-policy"), "unsafe-none");
 }));
 
-test("shares one bootstrap build across concurrent and repeated polls", async () => {
+test("bootstrap is rebuilt on every request (no shared response cache)", async () => {
   let builds = 0;
   const market = {
     getBootstrap: async expiry => {
       builds++;
-      await new Promise(resolve => setTimeout(resolve, 30));
-      return { schemaVersion: 1, expiry, chain: Array.from({ length: 200 }, (_, i) => ({ strike: i })) };
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return { schemaVersion: 1, expiry, generatedAt: Date.now(), chain: Array.from({ length: 200 }, (_, i) => ({ strike: i })) };
     },
     getCandles: async () => ({ results: [] })
   };
   await withHandler({ market }, async (base, provider) => {
     const url = `${base}/api/v1/bootstrap?expiry=2030-01-04`;
-    const responses = await Promise.all(Array.from({ length: 20 }, () => fetch(url)));
-    assert.equal(builds, 1);
-    assert.equal(provider.syncs, 1);
-    const statuses = responses.map(r => r.headers.get("x-app-cache"));
-    assert.equal(statuses.filter(s => s === "MISS").length, 1);
-    for (const r of responses) assert.equal((await r.json()).chain.length, 200);
-    const again = await fetch(url);
-    assert.equal(again.headers.get("x-app-cache"), "HIT");
-    assert.equal(again.headers.get("content-encoding"), "gzip");   // fetch sends Accept-Encoding: gzip
-    assert.equal(again.headers.get("cache-control"), "no-store");
-    assert.equal((await again.json()).expiry, "2030-01-04");
-    const other = await fetch(`${base}/api/v1/bootstrap?expiry=2030-01-11`);
-    assert.equal(other.headers.get("x-app-cache"), "MISS");
-    assert.equal(builds, 2);
+    const stamps = [];
+    for (let i = 0; i < 4; i++) {
+      const response = await fetch(url);
+      assert.equal(response.headers.get("x-app-cache"), null);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(response.headers.get("content-encoding"), "gzip");   // fetch sends Accept-Encoding: gzip
+      const body = await response.json();
+      assert.equal(body.chain.length, 200);
+      stamps.push(body.generatedAt);
+    }
+    assert.equal(builds, 4);
+    assert.equal(provider.syncs, 4);
+    assert.equal(new Set(stamps).size, 4);
   });
 });
 
-test("does not cache failed bootstrap builds", async () => {
+test("a failed bootstrap build does not affect the next request", async () => {
   let builds = 0;
   const market = {
     getBootstrap: async expiry => {
@@ -95,18 +94,7 @@ test("does not cache failed bootstrap builds", async () => {
   });
 });
 
-test("API_RESPONSE_CACHE_MS=0 disables the shared cache", async () => {
-  let builds = 0;
-  const market = { getBootstrap: async expiry => { builds++; return { expiry }; }, getCandles: async () => ({ results: [] }) };
-  await withHandler({ env: { API_RESPONSE_CACHE_MS: "0" }, market }, async base => {
-    const url = `${base}/api/v1/bootstrap?expiry=2030-01-04`;
-    assert.equal((await fetch(url)).headers.get("x-app-cache"), "BYPASS");
-    await fetch(url);
-    assert.equal(builds, 2);
-  });
-});
-
-test("cached API still requires a session for every client", async () => {
+test("bootstrap and candles require a session for every client", async () => {
   let builds = 0;
   const market = { getBootstrap: async expiry => { builds++; return { expiry }; }, getCandles: async () => ({ results: [] }) };
   const env = { FLOW_AUTH_MODE: "sso", TERMINAL_SHARED_SECRET: "x".repeat(32) };
