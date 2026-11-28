@@ -167,6 +167,8 @@ body.premium-window-mode .premium-popout-bar{display:none}
 #premium-dealer-hedge .stat{min-width:0;padding:8px}
 #premium-dealer-hedge .sv{font-size:16px;overflow-wrap:anywhere}
 #dh-strikes,#dh-minutes{max-height:260px;overflow:auto}
+#premium-dealer-hedge .dh-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+@media(max-width:850px){#premium-dealer-hedge .dh-split{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:850px){#premium-whale-hedge{grid-template-columns:minmax(0,1fr)}}
 .expiry-select{
   width:100%;
@@ -763,10 +765,11 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
 <div id="premium-dealer-hedge">
 <div class="panel"><div class="slbl">OPTIONS SWIFT · ESTIMATED DEALER HEDGE</div>
 <div class="ctrls"><label>Rolling window <select id="dh-window" class="pressure-select" data-onchange="osHedgeRender()"><option value="1">1 min</option><option value="5" selected>5 min</option><option value="15">15 min</option><option value="30">30 min</option></select></label><span id="dh-status" class="mono"></span></div>
-<div class="strip" id="dh-stats" style="margin:12px 0"></div><div id="dh-windows" class="mono" style="line-height:1.5"></div>
-<div class="mono" style="line-height:1.7">Assumes dealers take the opposite side of classified aggressor trades. Share equivalents, not observed stock executions. Live WS only; midpoint, unclear and REST estimates excluded. All received premiums included. History cannot recover trades missed while disconnected.</div></div>
+<div class="strip" id="dh-stats" style="margin:12px 0"></div></div>
+<div class="dh-split">
 <div class="panel"><div class="slbl">NET DELTA HEDGE · BY STRIKE</div><div id="dh-strikes"></div></div>
 <div class="panel"><div class="slbl">ONE-MINUTE DELTA HEDGE HISTOGRAM · SHARES</div><div id="dh-minutes"></div></div>
+</div>
 <div class="panel"><details><summary class="slbl" style="cursor:pointer">GAMMA REHEDGE · SCENARIO ONLY (expand)</summary><div class="ctrls"><label>Assumed dealer gamma <select id="dh-regime" class="pressure-select" data-onchange="osHedgeRender()"><option value="0">Unknown</option><option value="1">Long all chain OI</option><option value="-1">Short all chain OI</option></select></label><label>SPY move ($) <input id="dh-move" class="pressure-select" type="number" step="0.1" value="1" data-onchange="osHedgeRender()"></label></div><div id="dh-gamma" class="mono" style="padding:12px;line-height:1.8"></div><div class="mono">Extreme hypothetical OI scenarios, not measured dealer inventory. Gamma is held constant for the selected price move. Not added to live flow because dealer inventory is unknown.</div></details></div></div>
     </div>
 
