@@ -21,8 +21,8 @@ The chart workstation was updated from `Options_Swift_SPY_DI_ADX18_30_Candle_Pat
 
 - Wilder ADX (14), +DI and −DI share the candle time scale. Automatic crossover marks require ADX ≥18 and exclude the forming candle. The ADX pane can be resized by dragging either divider or using its arrow keys. Vertical drawings can extend into the ADX pane and optionally snap to a DI crossover.
 - Completed candle pattern labels, supply/demand zones, and harmonic Butterfly overlays can be switched on or off. Butterfly swing size is configurable. The direction panel reports input alignment and coverage, not a win probability.
-- Visible-range Volume Profile includes POC, VAH and VAL. Flow Force uses premium × absolute delta with a per-bar or rolling lookback. It uses classified SSE trades; snapshot fallback is labelled estimated and only contributes while the options stream is stale. Prints without delta or a classified direction do not receive an invented weight.
-- Flow markers have adjustable spacing, quote-based mark/P&L details, and per-candle call/put contract totals. Flow Force and contract ledgers are saved per expiration. New-window chart synchronization includes these ledgers and chart preferences.
+- Visible-range Volume Profile includes POC, VAH and VAL.
+- Flow markers have adjustable spacing, quote-based mark/P&L details, and per-candle call/put contract totals. Contract ledgers are saved per expiration. New-window chart synchronization includes these ledgers and chart preferences.
 - The Live Follow button returns to the newest candle after manual chart navigation. Dark/white backgrounds and the existing EMA 7, EMA 9/21/200, VWAP and Bollinger studies remain available.
 
 Provider credentials and market connections remain in Node. Imported controls use the existing CSP action allowlist and popup messages retain the same-origin check. This update does not add a VIX endpoint: optional VIX confirmation is explicitly unavailable. Gamma context uses the existing dashboard calculation.
@@ -35,7 +35,7 @@ npm run preview:chart
 
 Open `http://127.0.0.1:4318`, then select **CHART**. Set `CHART_PREVIEW_PORT` to use a different port. The preview is development-only, binds to loopback, and uses synthetic data. Production remains `npm start`.
 
-Verification covers ADX warmup/trends/flat data, completed DI crossovers, candle anatomy, Flow Force weighting, session resets, duplicate SSE trades, flow-to-candle mapping, chart markup and CSP bindings, together with the existing HTTP/provider/authentication tests. Browser checks used synthetic data; real provider entitlement, live latency and trading outcomes were not tested.
+Verification covers ADX warmup/trends/flat data, completed DI crossovers, candle anatomy, duplicate SSE trades, flow-to-candle mapping, chart markup and CSP bindings, together with the existing HTTP/provider/authentication tests. Browser checks used synthetic data; real provider entitlement, live latency and trading outcomes were not tested.
 
 ## Requirements
 

@@ -864,7 +864,6 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
         <span class="tv-study"><button id="tv-bb-btn" class="tv-btn on" data-onclick="toggleChartStudy('bb',this)">Bollinger</button><input class="tv-color" type="color" value="#22d3ee" aria-label="Bollinger Bands color" data-onchange="setStudyColor('bb',this.value)"></span>
         <button id="tv-level-btn" class="tv-btn on" data-onclick="toggleChartStudy('levels',this)">GEX Levels</button>
         <button id="tv-profile-btn" class="tv-btn on" data-onclick="toggleChartStudy('profile',this)" title="Fixed volume profile for the candles currently visible on the chart">Volume Profile</button>
-        <span class="tv-study"><button id="tv-flowForce-btn" class="tv-btn on" data-onclick="toggleChartStudy('flowForce',this)" title="Flow Force = 100 × (Bull Force − Bear Force) / (Bull Force + Bear Force), where Trade Force = Premium × |Delta|. LIVE WS preferred; REST/NBBO fallback is labelled ESTIMATED.">Flow Force</button><select id="tv-flowforce-len" class="tv-flow-select" aria-label="Flow Force lookback bars" title="Flow Force calculation: Bar = each candle on its own, or a rolling lookback of N bars" data-onchange="setFlowForceLength(this.value)"><option value="1" selected>Bar</option><option value="5">5</option><option value="10">10</option><option value="15">15</option><option value="20">20</option><option value="30">30</option></select></span>
         <button id="swift-auto-di-btn" class="tv-btn on" data-onclick="toggleSwiftAutoDILines(this)" title="Automatically draw crossover lines when ADX is at least 18">Auto DI Cross ≥18</button>
         <button id="tv-adx-btn" class="tv-btn on" data-onclick="toggleSwiftADX(this)" title="Wilder ADX 14 with +DI and -DI">ADX / DI 14</button>
         <button id="tv-hammer-btn" class="tv-btn on" data-onclick="toggleHammerPatterns(this)" title="Mark detected completed candle patterns; zoom in to see labels. Patterns are not confirmed predictions.">All Candle Patterns</button>
@@ -923,7 +922,6 @@ body.chart-window-mode .tv-volume-wrap{height:110px}
         <span id="tv-bfly-summary" style="display:none"><i class="tv-dot" style="background:#a78bfa"></i>Butterfly: waiting for candles</span>
         <span id="tv-sd-summary" style="display:none"><i class="tv-dot" style="background:#10b981"></i>S/D: waiting for candles</span>
         <span style="display:none"><i class="tv-dot" style="background:#fbbf24"></i>Volume Profile: visible range · POC / VAH / VAL · 70% value area</span>
-        <span style="display:none"><i class="tv-dot" style="background:#3dd0e6"></i><i class="tv-dot" style="background:#f0868c;margin-left:-3px"></i>Flow Force: Premium × |Delta| · LIVE WebSocket when available · ESTIMATED from REST latest-trade + NBBO fallback</span>
         <span style="display:none">Dashed lines: call wall / put wall / gamma flip</span>
         <span style="margin-left:auto;display:none">Drawing: click one to select · drag line to move · drag anchor to edit · Erase Selected or Delete removes only that drawing</span>
       </div>

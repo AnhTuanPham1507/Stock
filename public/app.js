@@ -11,6 +11,10 @@ try{
   localStorage.removeItem("poly_key_spyflow");
   localStorage.removeItem("massive_opt_key");
   localStorage.removeItem("spyflow_key_bundle_version");
+  // Flow Force was removed; clear its saved preferences and per-expiry ledgers.
+  localStorage.removeItem("options_swift_flow_force");
+  localStorage.removeItem("options_swift_flow_force_len");
+  for(let i=localStorage.length-1;i>=0;i--){const key=localStorage.key(i);if(key&&key.includes("options_swift_flow_force_v1:"))localStorage.removeItem(key);}
 }catch(_){}
 let API_KEY = "server-managed";
 let MASSIVE_KEY = "server-managed";
@@ -75,7 +79,7 @@ const UI_ACTIONS={
   clearCustomDrawings,fitTradingChart,loadTradingChart,focusChartWindow,
   closeChartWindow,toggleSwiftADX,toggleSwiftAutoDILines,toggleSwiftDISnap,
   toggleHammerPatterns,toggleSupplyDemand,toggleButterfly,setButterflyScale,
-  setFlowForceLength,enableTradingChartLiveFollow,setChartBackground
+  enableTradingChartLiveFollow,setChartBackground
 };
 
 function parseUiArgument(token,element){
@@ -185,20 +189,18 @@ let candleContractPersistTimer=null;
 let chartFlowOrders=[],chartFlowDbPromise=null,chartFlowArchiveTimer=null,chartFlowArchiveLoaded=false;
 let chartExternalWindow=null,chartWindowSyncTimer=null,chartWindowCloseTimer=null;
 let chartFlowChannel=null,chartFlowBroadcastTimer=null,chartFlowBroadcastSig="",lastOpenerFlowSyncAt=0;
-let chartWindowTickTimer=null,chartWindowPendingPrice=null,chartWindowPendingTime=null,chartWindowFlowSyncTimer=null,chartWindowFlowSignature="";
+let chartWindowTickTimer=null,chartWindowPendingPrice=null,chartWindowPendingTime=null,chartWindowFlowSyncTimer=null;
+// Dashboard: what the linked Chart popup currently holds, so flow syncs carry only changes.
+let chartWindowSent=null;
+// Chart popup: synced $200K+ orders keyed by the dashboard's chartFlowId (deltas address them by it).
+let chartWindowFlowOrderMap=new Map();
+// Dashboard: last time a chart window without an opener link asked for BroadcastChannel updates.
+let chartFlowListenerSeenAt=0;
 let tvChartMode=localStorage.getItem("options_swift_chart_mode")==="heikin"?"heikin":"candles";
 let tvChartTheme=localStorage.getItem("options_swift_chart_background")==="white"?"white":"dark";
 let liveWallLevels={callPremium:null,putPremium:null,callPressure:null,putPressure:null,callGex:null,putGex:null};
 let gammaFlipState={price:null,netAtSpot:null,regime:"unavailable",distance:null,updatedAt:0,source:"gamma × OI"};
-const tvStudies={vwap:true,ema7:true,ema9:true,ema21:true,ema200:true,bb:true,levels:true,flow:true,profile:localStorage.getItem("options_swift_volume_profile")!=="0",flowForce:localStorage.getItem("options_swift_flow_force")!=="0"};
-// ── FLOW FORCE · premium × |delta| weighted bullish/bearish pressure ─────────
-const FLOW_FORCE_LENGTHS=[1,5,10,15,20,30]; // 1 = per candle (each bar on its own)
-const FLOW_FORCE_STORE_PREFIX=dataKey("options_swift_flow_force_v1");
-const FLOW_FORCE_KEEP_SEC=6*24*3600;
-let flowForceLen=(()=>{try{const v=+localStorage.getItem("options_swift_flow_force_len");return FLOW_FORCE_LENGTHS.includes(v)?v:1;}catch(_){return 1;}})();
-let flowForceLedger=new Map(); // minute -> {bull,bear} weighted dollars where force = premium × |delta|
-let flowForceVersion=0,flowForceRefreshTimer=null,flowForcePersistTimer=null;
-let tvFlowForce={map:new Map(),len:flowForceLen,hasData:false}; // bar time -> {bull,bear,wBull,wBear,share}
+const tvStudies={vwap:true,ema7:true,ema9:true,ema21:true,ema200:true,bb:true,levels:true,flow:true,profile:localStorage.getItem("options_swift_volume_profile")!=="0"};
 const tvColors={vwap:"#38bdf8",ema7:"#84cc16",ema9:"#facc15",ema21:"#a78bfa",ema200:"#f97316",bb:"#22d3ee"};
 let tapePrints = [];   // accumulated intraday prints [{ts,side,strike,price,size,prem,iv,delta,isNew}]
 let pressurePrints = []; // individual WS prints enriched with live NBBO direction
@@ -420,6 +422,30 @@ function initPressureContinuity(){
 }
 
 // ─── tape accumulator ─────────────────────────────────────────────────────────
+const OPTION_STREAM_STALE_MS=15000;
+// True while the server stream is open, has delivered an option trade recently (which
+// proves the options feed works, whatever its status badge says), and subscribes this
+// strike (the server streams ±wsRangeDollars around spot; 0 = all). Snapshot prints are
+// only a fallback for strikes or periods the stream does not cover.
+function optionStreamCoversStrike(strike){
+  if(!serverEvents||serverEvents.readyState!==1)return false;
+  if(Date.now()-lastOptionTradeTs>=OPTION_STREAM_STALE_MS)return false;
+  if(wsRangeDollars===0)return true;
+  const spot=Number(spyPrice),value=Number(strike);
+  // Half-dollar margin: the server measures the range from its own (slightly different) spot.
+  return Number.isFinite(spot)&&spot>0&&Number.isFinite(value)&&Math.abs(value-spot)<=wsRangeDollars-0.5;
+}
+// Tapes saved by earlier builds hold snapshot copies of trades that also arrived over WS.
+// Drop a snapshot print when a WS print of the same contract, price and size is within 2 s.
+function dropSnapshotDuplicates(prints){
+  const wsByKey=new Map();
+  for(const p of prints)if(p.source==="ws"){const key=`${p.sym}|${p.price}|${p.size}`;let list=wsByKey.get(key);if(!list)wsByKey.set(key,list=[]);list.push(tapeTsMs(p.ts));}
+  return prints.filter(p=>{
+    if(p.source==="ws")return true;
+    const list=wsByKey.get(`${p.sym}|${p.price}|${p.size}`),t=tapeTsMs(p.ts);
+    return !list||!list.some(ws=>Math.abs(ws-t)<=2000);
+  });
+}
 function diffAndAccumulate(contracts){
   const today = marketDateKey();
   let newCount = 0;
@@ -435,6 +461,10 @@ function diffAndAccumulate(contracts){
     if(prevTs === lt.sip_timestamp) return; // no new trade on this contract
     prevSnaps[key] = lt.sip_timestamp;
     if(isFirstLoad) return; // don't flood tape on first load
+    // The live options stream already delivered this trade as a WS print with an NBBO
+    // classification. Adding the snapshot's last trade as well showed it twice, classified
+    // against a quote several seconds old, and inflated grouped size and premium.
+    if(optionStreamCoversStrike(det.strike_price)) return;
 
     // verify trade is from today
     const tradeMs = tapeTsMs(lt.sip_timestamp);
@@ -454,7 +484,6 @@ function diffAndAccumulate(contracts){
     }
     if(Date.now()-lastOptionTradeTs>=15000){
       recordCandleContracts(tradeMs,det.contract_type,size,prem);
-      flowForceRecord(tradeMs,prem,c.greeks?.delta,direction,"estimated");
     }
     tapePrints.unshift({
       ts:    tradeMs,
@@ -561,7 +590,7 @@ function loadTape(){
     const raw=localStorage.getItem(tapeStoreKey());
     if(!raw) return;
     const parsed=JSON.parse(raw);
-    const prints=(Array.isArray(parsed?.prints)?parsed.prints:[]).map(normalizeTapeRecord).filter(Boolean);
+    const prints=dropSnapshotDuplicates((Array.isArray(parsed?.prints)?parsed.prints:[]).map(normalizeTapeRecord).filter(Boolean));
     const cutoff=Date.now()-TAPE_RETENTION_MS;
     tapePrints=prints.filter(p=>tapeTsMs(p?.ts)>=cutoff).slice(0,TAPE_RAW_MAX);
     tapeGroupedDirty=true; tapeGroupedCacheAt=0;
@@ -902,9 +931,7 @@ function changeExpiration(value){
   mergeChartFlowOrders(currentQualifyingChartFlowOrders());
   persistPressurePrints(previous);
   persistTape(previous);
-  clearTimeout(flowForcePersistTimer);flowForcePersistTimer=null;
   clearTimeout(candleContractPersistTimer);candleContractPersistTimer=null;
-  persistFlowForce(previous);
   persistCandleContractTotals(previous);
   localStorage.setItem(EXPIRY_STORAGE_KEY,value);
   if(input) input.value=value;
@@ -917,7 +944,6 @@ function changeExpiration(value){
   tapePrints=[];
   loadTape();
   pressurePrints=[];
-  loadFlowForce();
   loadCandleContractTotals();
   lastOptionTradeTs=0;
   pressurePrintIds.clear();
@@ -2723,93 +2749,7 @@ class OptionsSwiftCanvasChart{
   }
   _lineDash(style){return style===2?[6,4]:style===3?[2,4]:style===1?[10,5]:[];}
   _drawGrid(ctx,l){ctx.save();ctx.strokeStyle=this.options.grid?.horzLines?.color||"#111b29";ctx.lineWidth=1;for(let i=0;i<=6;i++){const y=l.top+l.height*i/6;ctx.beginPath();ctx.moveTo(l.left,y+.5);ctx.lineTo(l.right,y+.5);ctx.stroke();}ctx.strokeStyle=this.options.grid?.vertLines?.color||"#111b29";for(let i=0;i<=8;i++){const x=l.left+l.width*i/8;ctx.beginPath();ctx.moveTo(x+.5,l.top);ctx.lineTo(x+.5,l.bottom);ctx.stroke();}ctx.restore();}
-  _drawHistogram(ctx,series,l,overlay=false){const {first,last}=this._visibleIndexes();let max=0;for(const p of series.data){const i=this._indexForTime(p.time);if(i>=first&&i<=last)max=Math.max(max,Number(p.value)||0);}if(!max)return;const range=this.getVisibleLogicalRange(),step=l.width/Math.max(1,range.to-range.from+1),base=l.bottom,height=overlay?l.height*(this._flowForceActive()?0.07:0.22):l.height;for(const p of series.data){const i=this._indexForTime(p.time);if(i<first||i>last)continue;const value=Math.max(0,Number(p.value)||0),h=Math.max(1,value/max*height),x=this._xForIndex(i),w=Math.max(1,Math.min(18,step*.72));ctx.fillStyle=p.color||series.options.color||"rgba(56,189,248,.45)";ctx.fillRect(x-w/2,base-h,w,h);}}
-  _flowForceActive(){return !!(this.showFlowForce&&this.flowForce&&this.flowForce.hasData);}
-  _flowForceZone(l){const top=l.bottom-l.height*.35,bottom=l.bottom-l.height*.08;return{top,bottom,height:Math.max(24,bottom-top)};}
-  _drawFlowForce(ctx,l){
-    if(!this._flowForceActive())return;
-    const ff=this.flowForce,data=this._timeline();if(!data.length)return;
-    const {first,last}=this._visibleIndexes(),runs=[];let run=null;
-    for(let i=Math.max(0,first-1);i<=Math.min(data.length-1,last+1);i++){
-      const row=ff.map.get(Number(data[i].time));
-      if(row&&Number.isFinite(row.share)){if(!run){run=[];runs.push(run);}run.push({x:this._xForIndex(i),share:row.share});}
-      else run=null;
-    }
-    if(!runs.length)return;
-    let dev=0;for(const r of runs)for(const p of r)dev=Math.max(dev,Math.abs(p.share-50));
-    const half=Math.max(5,Math.min(50,Math.ceil(dev*1.1)+1)),z=this._flowForceZone(l),centre=z.top+z.height/2;
-    const yFor=share=>z.top+(50+half-share)/(2*half)*z.height;
-    const bullCol="#3dd0e6",bearCol="#f0868c";
-    ctx.save();ctx.beginPath();ctx.rect(l.left,l.top,l.width,l.height);ctx.clip();
-    // scale: faint grid + % labels, dotted 50% line
-    const step=half<=8?2:half<=15?5:half<=30?10:20;
-    ctx.font="700 9px 'Courier New',monospace";ctx.textBaseline="alphabetic";
-    for(let v=Math.ceil((50-half)/step)*step;v<=50+half;v+=step){
-      const y=Math.round(yFor(v))+.5;
-      ctx.strokeStyle=v===50?"rgba(148,163,184,.26)":"rgba(148,163,184,.07)";ctx.lineWidth=1;ctx.setLineDash(v===50?[2,4]:[]);
-      ctx.beginPath();ctx.moveTo(l.left,y);ctx.lineTo(l.right,y);ctx.stroke();ctx.setLineDash([]);
-      ctx.fillStyle="rgba(159,180,200,.38)";ctx.fillText(`${v}%`,l.left+4,y-2);
-    }
-    // smooth Catmull-Rom → bezier through a run of points
-    const smooth=pts=>{for(let k=0;k<pts.length-1;k++){const p0=pts[k-1]||pts[k],p1=pts[k],p2=pts[k+1],p3=pts[k+2]||p2;ctx.bezierCurveTo(p1.x+(p2.x-p0.x)/6,p1.y+(p2.y-p0.y)/6,p2.x-(p3.x-p1.x)/6,p2.y-(p3.y-p1.y)/6,p2.x,p2.y);}};
-    for(const r of runs){
-      const bull=r.map(p=>({x:p.x,y:yFor(p.share)})),bear=bull.map(p=>({x:p.x,y:2*centre-p.y}));
-      if(bull.length>1){
-        ctx.beginPath();ctx.moveTo(bull[0].x,bull[0].y);smooth(bull);
-        const rb=bear.slice().reverse();ctx.lineTo(rb[0].x,rb[0].y);smooth(rb);ctx.closePath();
-        ctx.fillStyle="rgba(248,113,113,.12)";ctx.fill();
-      }
-      ctx.lineWidth=1.7;ctx.lineJoin="round";ctx.lineCap="round";
-      for(const [pts,color] of [[bear,bearCol],[bull,bullCol]]){
-        ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(pts[0].x,pts[0].y);
-        if(pts.length>1)smooth(pts);else ctx.lineTo(pts[0].x+.01,pts[0].y);
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-  }
-  _drawFlowForceLegend(ctx,l){
-    if(this.showFlowForce&&this.flowForce&&this.flowForce.map.size&&!this.flowForce.hasData){
-      const text=`FLOW FORCE ${this.flowForce.len===1?"BAR":this.flowForce.len} · waiting for option trades · LIVE WS preferred · REST snapshot fallback enabled`,z=this._flowForceZone(l);
-      ctx.save();ctx.font="800 10px 'Courier New',monospace";ctx.textBaseline="alphabetic";
-      const w=Math.min(l.width-12,ctx.measureText(text).width+10);
-      ctx.fillStyle="rgba(7,11,18,.72)";ctx.fillRect(l.left+6,z.top-17,w,15);ctx.fillStyle="#7f93a8";ctx.fillText(text,l.left+11,z.top-6,Math.max(10,w-10));ctx.restore();
-      return;
-    }
-    if(!this._flowForceActive())return;
-    const ff=this.flowForce,data=this._timeline();if(!data.length)return;
-    let index=data.length-1;
-    if(this.pointer&&!this.drag&&!this.editDrag&&this.pointer.x>=l.left&&this.pointer.x<=l.right&&this.pointer.y>=l.top&&this.pointer.y<=l.bottom){
-      const r=this.getVisibleLogicalRange();
-      index=Math.max(0,Math.min(data.length-1,Math.round(r.from+((this.pointer.x-l.left)/l.width)*(r.to-r.from))));
-    }
-    let row=ff.map.get(Number(data[index]?.time));
-    if(!row)for(let i=data.length-1;i>=0;i--){const r=ff.map.get(Number(data[i].time));if(r){row=r;break;}}
-    if(!row)return;
-    const fmt=v=>{const n=Math.abs(Number(v)||0);return n>=1e6?`$${(n/1e6).toFixed(2)}M`:n>=1e3?`$${(n/1e3).toFixed(0)}K`:`$${Math.round(n)}`;};
-    const net=row.wBull-row.wBear,total=row.wBull+row.wBear,score=total>0?100*net/total:0;
-    const barNet=row.bull-row.bear,barTotal=row.bull+row.bear,barScore=barTotal>0?100*barNet/barTotal:0,pos="#3dd0e6",neg="#f0868c",dim="#7f93a8";
-    const scoreFmt=v=>`${v>0?"+":""}${v.toFixed(1)}`;
-    const perBar=ff.len===1,src=row.wLive>0?"LIVE":row.wEstimated>0?"ESTIMATED":"WAIT",title=(perBar?"FLOW FORCE BAR":"FLOW FORCE "+ff.len)+` · ${src}`;
-    const parts=[[title,null,pos],["BULL ",fmt(row.wBull),pos],["BEAR ",fmt(row.wBear),neg],["SCORE ",scoreFmt(score),score<0?neg:pos]];
-    if(!perBar)parts.push(["BAR ",`${fmt(row.bull)} / ${fmt(row.bear)}`,"#d8e6f5"],["BAR SCORE ",scoreFmt(barScore),barScore<0?neg:pos]);
-    ctx.save();ctx.font="800 10px 'Courier New',monospace";ctx.textBaseline="alphabetic";ctx.textAlign="left";
-    const gap=14,widths=parts.map(([a,b])=>ctx.measureText(a).width+(b?ctx.measureText(b).width:0));
-    const avail=l.width-16;let lines=[[]],lineW=0;
-    parts.forEach((p,i)=>{const w=widths[i]+(lines[lines.length-1].length?gap:0);if(lineW+w>avail&&lines[lines.length-1].length){lines.push([]);lineW=0;}lines[lines.length-1].push(i);lineW+=widths[i]+(lines[lines.length-1].length>1?gap:0);});
-    const z=this._flowForceZone(l),lh=13,boxH=lines.length*lh+4,boxTop=Math.max(l.top+2,z.top-boxH-2);
-    const boxW=Math.min(avail,Math.max(...lines.map(ln=>ln.reduce((s,i,k)=>s+widths[i]+(k?gap:0),0))))+10;
-    ctx.fillStyle="rgba(7,11,18,.72)";ctx.fillRect(l.left+6,boxTop,boxW,boxH);
-    lines.forEach((ln,row_i)=>{
-      let x=l.left+11;const y=boxTop+lh*(row_i+1)-1;
-      ln.forEach((i,k)=>{
-        if(k)x+=gap;const [label,value,color]=parts[i];
-        if(value==null){ctx.fillStyle=color;ctx.fillText(label,x,y);x+=widths[i];}
-        else{ctx.fillStyle=dim;ctx.fillText(label,x,y);x+=ctx.measureText(label).width;ctx.fillStyle=color;ctx.fillText(value,x,y);x+=ctx.measureText(value).width;}
-      });
-    });
-    ctx.restore();
-  }
+  _drawHistogram(ctx,series,l,overlay=false){const {first,last}=this._visibleIndexes();let max=0;for(const p of series.data){const i=this._indexForTime(p.time);if(i>=first&&i<=last)max=Math.max(max,Number(p.value)||0);}if(!max)return;const range=this.getVisibleLogicalRange(),step=l.width/Math.max(1,range.to-range.from+1),base=l.bottom,height=overlay?l.height*0.22:l.height;for(const p of series.data){const i=this._indexForTime(p.time);if(i<first||i>last)continue;const value=Math.max(0,Number(p.value)||0),h=Math.max(1,value/max*height),x=this._xForIndex(i),w=Math.max(1,Math.min(18,step*.72));ctx.fillStyle=p.color||series.options.color||"rgba(56,189,248,.45)";ctx.fillRect(x-w/2,base-h,w,h);}}
   _drawVolumeProfile(ctx,series,l){
     if(!this.showVolumeProfile||!series?.data?.length)return;
     const {first,last}=this._visibleIndexes(),visible=series.data.slice(first,last+1).filter(bar=>Number(bar.volume)>0&&Number.isFinite(Number(bar.low))&&Number.isFinite(Number(bar.high)));
@@ -3109,7 +3049,7 @@ class OptionsSwiftCanvasChart{
     ctx.restore();
   }
   render(){if(this.frame!=null)return;const raf=globalThis.requestAnimationFrame||((fn)=>setTimeout(fn,16));this.frame=raf(()=>{this.frame=null;this._renderNow();});}
-  _renderNow(){if(!this.ctx||!this.width||!this.height)return;const ctx=this.ctx,l=this._layout();ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.fillStyle=this.options.layout?.background?.color||"#070b12";ctx.fillRect(0,0,this.width,this.height);this._drawGrid(ctx,l);const candles=this.series.find(s=>s.type==="candles"),hist=this.series.filter(s=>s.type==="histogram");for(const s of hist.filter(s=>s.options.priceScaleId==="flow-volume"))this._drawHistogram(ctx,s,l,true);this._drawSupplyDemand(ctx,l);this._drawFlowForce(ctx,l);if(candles)this._drawCandles(ctx,candles,l);for(const s of this.series.filter(s=>s.type==="line"))this._drawLineSeries(ctx,s,l);this._drawHarmonics(ctx,l);this._drawSupplyDemandSignals(ctx,l);if(candles)this._drawVolumeProfile(ctx,candles,l);this._drawFlowForceLegend(ctx,l);if(!candles)for(const s of hist.filter(s=>s.options.priceScaleId!=="flow-volume"))this._drawHistogram(ctx,s,l,false);this._drawPriceLines(ctx,l);this._drawDrawings(ctx);this._drawAxes(ctx,l);this._drawCrosshair(ctx,l);if(!this._timeline().length){ctx.fillStyle=this.options.layout?.textColor||"#647a91";ctx.font="700 12px 'Courier New',monospace";ctx.fillText("Waiting for Massive candle data…",18,38);}}
+  _renderNow(){if(!this.ctx||!this.width||!this.height)return;const ctx=this.ctx,l=this._layout();ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.fillStyle=this.options.layout?.background?.color||"#070b12";ctx.fillRect(0,0,this.width,this.height);this._drawGrid(ctx,l);const candles=this.series.find(s=>s.type==="candles"),hist=this.series.filter(s=>s.type==="histogram");for(const s of hist.filter(s=>s.options.priceScaleId==="flow-volume"))this._drawHistogram(ctx,s,l,true);this._drawSupplyDemand(ctx,l);if(candles)this._drawCandles(ctx,candles,l);for(const s of this.series.filter(s=>s.type==="line"))this._drawLineSeries(ctx,s,l);this._drawHarmonics(ctx,l);this._drawSupplyDemandSignals(ctx,l);if(candles)this._drawVolumeProfile(ctx,candles,l);if(!candles)for(const s of hist.filter(s=>s.options.priceScaleId!=="flow-volume"))this._drawHistogram(ctx,s,l,false);this._drawPriceLines(ctx,l);this._drawDrawings(ctx);this._drawAxes(ctx,l);this._drawCrosshair(ctx,l);if(!this._timeline().length){ctx.fillStyle=this.options.layout?.textColor||"#647a91";ctx.font="700 12px 'Courier New',monospace";ctx.fillText("Waiting for Massive candle data…",18,38);}}
 }
 
 
@@ -3350,7 +3290,8 @@ function osUpdateDirectionBox(bar,ema9,ema21,ema200,f,volRatio){
   const el=document.getElementById('os-ai-direction');if(el)el.style.color=decision.startsWith('CALL')?'#34d399':decision.startsWith('PUT')?'#f87171':'#fbbf24';
 }
 function updateOptionsSwiftAI(entry){
-  const panel=document.getElementById("os-ai-panel");if(!panel||!tvBars.length)return;
+  // The panel is hidden in index.html (display:none). Skip its full study recompute then.
+  const panel=document.getElementById("os-ai-panel");if(!panel||!tvBars.length||!panel.getClientRects().length)return;
   const bar=tvBars.at(-1),current=Number(bar.close),d=studyData(tvBars),i=tvBars.length-1;
   const ema9=Number(d.ema9[i]?.value),ema21=Number(d.ema21[i]?.value),ema200=Number(d.ema200[i]?.value);
   const f=sdFlowComponents(Date.now()-10*60*1000);
@@ -4080,8 +4021,7 @@ function resolveFlowCandleEntry(ts,bars=tvBars,maxDistanceSeconds=null){
 
 function buildFlowTapeVolumeData(){
   // Cache until chart-flow version, premium filter, or timeframe changes.
-  const ver = (typeof chartFlowVersion === "number" ? chartFlowVersion : 0)
-    + (typeof flowForceVersion === "number" ? 0 : 0); // versioned with chartFlowVersion
+  const ver = (typeof chartFlowVersion === "number" ? chartFlowVersion : 0);
   if(flowVolumeCache && flowVolumeCacheVersion === chartFlowVersion
       && flowVolumeCacheMinPrem === chartFlowMinPremium
       && flowVolumeCache._tf === tvTimeframe
@@ -4192,8 +4132,27 @@ function serializeCandleContractTotals(){
   refreshCandleContractTotals();
   return [...tvCandleContractTotals.entries()].map(([time,value])=>({time,...value}));
 }
+function candleContractTotalsEntry(row){
+  if(!Number.isFinite(Number(row?.time)))return null;
+  return[Number(row.time),{callContracts:Math.max(0,Number(row.callContracts)||0),putContracts:Math.max(0,Number(row.putContracts)||0),callPremium:Math.max(0,Number(row.callPremium)||0),putPremium:Math.max(0,Number(row.putPremium)||0),prints:Math.max(0,Number(row.prints)||0)}];
+}
 function receiveCandleContractTotals(rows){
-  tvCandleContractTotals=new Map((Array.isArray(rows)?rows:[]).filter(row=>Number.isFinite(Number(row?.time))).map(row=>[Number(row.time),{callContracts:Math.max(0,Number(row.callContracts)||0),putContracts:Math.max(0,Number(row.putContracts)||0),callPremium:Math.max(0,Number(row.callPremium)||0),putPremium:Math.max(0,Number(row.putPremium)||0),prints:Math.max(0,Number(row.prints)||0)}]));
+  tvCandleContractTotals=new Map((Array.isArray(rows)?rows:[]).map(candleContractTotalsEntry).filter(Boolean));
+}
+// Applies a { upserts, removed } delta from the dashboard to a keyed Map in place.
+function applyKeyedDelta(map,delta,entryOf,keyOf=key=>key){
+  for(const key of Array.isArray(delta?.removed)?delta.removed:[])map.delete(keyOf(key));
+  for(const row of Array.isArray(delta?.upserts)?delta.upserts:[]){const entry=entryOf(row);if(entry)map.set(entry[0],entry[1]);}
+}
+function chartFlowOrderEntry(raw){
+  const order=normalizeChartFlowOrder(raw);
+  return order?[String(raw.chartFlowId||order.chartFlowId),order]:null;
+}
+// Popup: replaces (rows array) or patches (delta) the synced orders, newest first like the dashboard.
+function setSyncedChartFlowOrders(rowsOrDelta,isDelta=false){
+  if(!isDelta)chartWindowFlowOrderMap=new Map((Array.isArray(rowsOrDelta)?rowsOrDelta:[]).map(chartFlowOrderEntry).filter(Boolean));
+  else applyKeyedDelta(chartWindowFlowOrderMap,rowsOrDelta,chartFlowOrderEntry,String);
+  chartFlowOrders=[...chartWindowFlowOrderMap.values()].sort((a,b)=>Number(b.ts)-Number(a.ts));
 }
 function flowHistogramData(data=buildFlowTapeVolumeData()){
   const points=[];
@@ -4208,112 +4167,6 @@ function flowHistogramData(data=buildFlowTapeVolumeData()){
   return points;
 }
 function refreshFlowVolumeSeries(){if(tvFlowVolume)tvFlowVolume.setData(tvStudies.flow?flowHistogramData():[]);}
-// ── FLOW FORCE ────────────────────────────────────────────────────────────────
-// Every live options-WS print that the NBBO classifier marks BULLISH (call ASK BUY / put BID SELL)
-// or BEARISH (put ASK BUY / call BID SELL) is added to a per-minute contract ledger. The ledger is
-// kept per expiration in localStorage so the ribbon survives reloads, then re-bucketed to whatever
-// candle timeframe is showing. Ribbon = bullish share of the last N bars' contracts.
-function flowForceStoreKey(expiry=getSelectedExpiry()){return `${FLOW_FORCE_STORE_PREFIX}:${expiry}`;}
-function flowForceRecord(tsMs,premium,delta,direction,source="live"){
-  if(CHART_WINDOW_MODE)return;
-  if(direction!=="BULLISH"&&direction!=="BEARISH")return;
-  const prem=Math.max(0,Number(premium)||0),d=Math.abs(Number(delta)),ms=tapeTsMs(tsMs);
-  // Exact Options Swift formula: Trade Force = Premium × |Delta|.
-  // If the chain snapshot has not supplied delta yet, wait rather than inventing a weight.
-  if(!prem||!Number.isFinite(d)||d<=0||!Number.isFinite(ms)||ms<=0)return;
-  const force=prem*Math.min(1,d);
-  const minute=Math.floor(ms/60000)*60;
-  let bucket=flowForceLedger.get(minute);
-  if(!bucket){bucket={bull:0,bear:0,live:0,estimated:0};flowForceLedger.set(minute,bucket);}
-  if(direction==="BULLISH")bucket.bull+=force;else bucket.bear+=force;
-  if(source==="estimated")bucket.estimated=(bucket.estimated||0)+force;else bucket.live=(bucket.live||0)+force;
-  flowForceVersion++;
-  scheduleFlowForceRefresh();
-  scheduleFlowForcePersist();
-}
-function scheduleFlowForcePersist(){
-  if(CHART_WINDOW_MODE||flowForcePersistTimer)return;
-  flowForcePersistTimer=setTimeout(()=>{flowForcePersistTimer=null;persistFlowForce();},2000);
-}
-function persistFlowForce(expiry=getSelectedExpiry()){
-  if(CHART_WINDOW_MODE)return;
-  try{
-    const key=flowForceStoreKey(expiry),cutoff=Math.floor(Date.now()/1000)-FLOW_FORCE_KEEP_SEC;
-    // A second dashboard tab sees the identical feed, so merge by max per minute instead of overwriting.
-    const raw=localStorage.getItem(key);
-    if(raw){
-      for(const row of (JSON.parse(raw)?.rows||[])){
-        const t=Number(row?.[0]),bull=Number(row?.[1])||0,bear=Number(row?.[2])||0,live=Number(row?.[3])||0,estimated=Number(row?.[4])||0;
-        if(!Number.isFinite(t)||t<cutoff)continue;
-        const cur=flowForceLedger.get(t);
-        if(!cur)flowForceLedger.set(t,{bull,bear,live,estimated});else{cur.bull=Math.max(cur.bull,bull);cur.bear=Math.max(cur.bear,bear);cur.live=Math.max(cur.live||0,live);cur.estimated=Math.max(cur.estimated||0,estimated);}
-      }
-    }
-    for(const t of [...flowForceLedger.keys()])if(t<cutoff)flowForceLedger.delete(t);
-    const rows=[...flowForceLedger.entries()].sort((a,b)=>a[0]-b[0]).map(([t,v])=>[t,v.bull,v.bear,v.live||0,v.estimated||0]);
-    localStorage.setItem(key,JSON.stringify({savedAt:Date.now(),rows}));
-  }catch(e){console.warn("Flow Force persistence skipped",e);}
-}
-function loadFlowForce(){
-  if(CHART_WINDOW_MODE)return;
-  flowForceLedger=new Map();
-  try{
-    const raw=localStorage.getItem(flowForceStoreKey()),cutoff=Math.floor(Date.now()/1000)-FLOW_FORCE_KEEP_SEC;
-    for(const row of (raw?JSON.parse(raw)?.rows:[])||[]){
-      const t=Number(row?.[0]),bull=Number(row?.[1])||0,bear=Number(row?.[2])||0,live=Number(row?.[3])||0,estimated=Number(row?.[4])||0;
-      if(Number.isFinite(t)&&t>=cutoff&&(bull||bear))flowForceLedger.set(t,{bull,bear,live,estimated});
-    }
-  }catch(e){console.warn("Unable to restore Flow Force history",e);}
-  flowForceVersion++;
-  scheduleFlowForceRefresh();
-}
-function serializeFlowForce(){return [...flowForceLedger.entries()].map(([t,v])=>[t,v.bull,v.bear,v.live||0,v.estimated||0]);}
-function receiveFlowForce(rows){
-  flowForceLedger=new Map((Array.isArray(rows)?rows:[]).filter(r=>Array.isArray(r)&&Number.isFinite(Number(r[0]))).map(r=>[Number(r[0]),{bull:Math.max(0,Number(r[1])||0),bear:Math.max(0,Number(r[2])||0),live:Math.max(0,Number(r[3])||0),estimated:Math.max(0,Number(r[4])||0)}]));
-}
-function buildFlowForceRows(){
-  const span=Math.max(1,Number(tvTimeframe)||1)*60,len=flowForceLen,per=new Map();
-  for(const [minute,v] of flowForceLedger){
-    const key=Math.floor(minute/span)*span;let b=per.get(key);
-    if(!b){b={bull:0,bear:0,live:0,estimated:0};per.set(key,b);}
-    b.bull+=v.bull;b.bear+=v.bear;b.live+=v.live||0;b.estimated+=v.estimated||0;
-  }
-  const rows=new Map(),win=[];let wBull=0,wBear=0,wLive=0,wEstimated=0,prev=null;
-  for(const bar of tvBars){
-    if(prev!=null&&bar.time-prev>4*3600){win.length=0;wBull=0;wBear=0;wLive=0;wEstimated=0;} // new session: restart the lookback
-    prev=bar.time;
-    const b=per.get(bar.time)||{bull:0,bear:0,live:0,estimated:0};
-    win.push(b);wBull+=b.bull;wBear+=b.bear;wLive+=b.live||0;wEstimated+=b.estimated||0;
-    if(win.length>len){const old=win.shift();wBull-=old.bull;wBear-=old.bear;wLive-=old.live||0;wEstimated-=old.estimated||0;}
-    const total=wBull+wBear;
-    const score=total>0?100*(wBull-wBear)/total:null; // normalized Flow Force: -100 bearish to +100 bullish
-    rows.set(bar.time,{time:bar.time,bull:b.bull,bear:b.bear,wBull,wBear,wLive,wEstimated,score,share:Number.isFinite(score)?50+score/2:null});
-  }
-  return rows;
-}
-function scheduleFlowForceRefresh(){
-  if(flowForceRefreshTimer)return;
-  flowForceRefreshTimer=setTimeout(()=>{flowForceRefreshTimer=null;refreshFlowForceSeries();},120);
-}
-function refreshFlowForceNow(){
-  if(flowForceRefreshTimer){clearTimeout(flowForceRefreshTimer);flowForceRefreshTimer=null;}
-  refreshFlowForceSeries();
-}
-function refreshFlowForceSeries(){
-  if(!CHART_WINDOW_MODE&&isChartWindowOpen()){scheduleChartWindowFlowSync();return;}
-  const map=tvStudies.flowForce?buildFlowForceRows():new Map();let hasData=false;
-  for(const r of map.values())if(Number.isFinite(r.share)){hasData=true;break;}
-  tvFlowForce={map,len:flowForceLen,hasData};
-  if(tvChart){tvChart.showFlowForce=!!tvStudies.flowForce;tvChart.flowForce=tvFlowForce;tvChart.render();}
-}
-function setFlowForceLength(value,silent=false){
-  const next=Number(value);if(!FLOW_FORCE_LENGTHS.includes(next))return;
-  flowForceLen=next;
-  try{localStorage.setItem("options_swift_flow_force_len",String(next));}catch(_){}
-  const select=document.getElementById("tv-flowforce-len");if(select)select.value=String(next);
-  refreshFlowForceSeries();
-  if(!silent){if(CHART_WINDOW_MODE)sendChartWindowCommand("flowForceLen",next);else if(isChartWindowOpen())scheduleChartWindowSync(true);}
-}
 function flowOutcomeForDirection(time,bias){
   const horizon=Math.max(15,tvTimeframe);
   if(bias!=="BULLISH"&&bias!=="BEARISH")return{bias:"UNCLEAR",horizon,pending:false,movePct:null,followed:null};
@@ -4500,19 +4353,81 @@ function applyTradingChartData(fit=false){
   flowVolumeCache=null;
   refreshCandleContractTotals();
   if(!CHART_WINDOW_MODE&&isChartWindowOpen()){scheduleChartWindowSync(true);return;}
+  cancelTradingChartTickFlush(); // this full redraw already includes every pending tick
   tvDisplayBars=buildTradingDisplayBars();
-  tvChart.showVolumeProfile=tvStudies.profile;tvChart.showFlowForce=!!tvStudies.flowForce;
+  tvChart.showVolumeProfile=tvStudies.profile;
   tvCandles.setData(tvDisplayBars.map(({time,open,high,low,close,volume})=>({time,open,high,low,close,volume:Number(volume)||0})));
   tvVolume.setData(tvDisplayBars.map(b=>({time:b.time,value:b.volume,color:b.close>=b.open?"rgba(38,166,154,.55)":"rgba(239,83,80,.55)"})));
-  refreshFlowVolumeSeries();refreshFlowForceSeries();
+  refreshFlowVolumeSeries();
   const d=studyData(tvBars);
   tvVwap.setData(tvStudies.vwap?d.vwap:[]);tvEma7.setData(tvStudies.ema7?d.ema7:[]);tvEma9.setData(tvStudies.ema9?d.ema9:[]);tvEma21.setData(tvStudies.ema21?d.ema21:[]);tvEma200.setData(tvStudies.ema200?d.ema200:[]);
   tvBbUpper.setData(tvStudies.bb?d.bb.upper:[]);tvBbMiddle.setData(tvStudies.bb?d.bb.middle:[]);tvBbLower.setData(tvStudies.bb?d.bb.lower:[]);
   scheduleFlowCandleLabels();refreshChartLevels();refreshSupplyDemandZones();if(fit)fitTradingChart();
 }
+// Raw SPY trades arrive many times per second around the open. The embedded chart used to
+// push every one of them through the series, a full EMA/VWAP/BB recompute and the
+// supply/demand scan. That stays dormant until the chart exists, which is why closing the
+// Chart popup (restoreEmbeddedChart) pinned a CPU core and froze the dashboard, while the
+// popup itself (fed ticks coalesced to 80 ms) stayed smooth. Ticks now only update tvBars
+// synchronously; everything else is coalesced into one flush per CHART_TICK_FLUSH_MS.
+const CHART_TICK_FLUSH_MS=80,CHART_TICK_FLUSH_HIDDEN_MS=1000;
+let tvTickDirtyFrom=-1,tvTickFlushTimer=null,tvLastTickPrice=null;
+function tradingChartVisible(){
+  return !document.hidden&&(CHART_WINDOW_MODE||!!document.getElementById("tc-chart")?.classList.contains("on"));
+}
+function scheduleTradingChartTickFlush(){
+  // The popup linked to the dashboard already receives coalesced ticks: draw them at once.
+  if(CHART_WINDOW_MODE&&window.opener&&!window.opener.closed){flushTradingChartTicks();return;}
+  if(tvTickFlushTimer)return;
+  // Off-screen chart: keep the bars and signals current, but at a slow cadence.
+  tvTickFlushTimer=setTimeout(flushTradingChartTicks,tradingChartVisible()?CHART_TICK_FLUSH_MS:CHART_TICK_FLUSH_HIDDEN_MS);
+}
+function cancelTradingChartTickFlush(){clearTimeout(tvTickFlushTimer);tvTickFlushTimer=null;tvTickDirtyFrom=-1;}
+// Last value of each study, identical to the final element of studyData(bars) but without
+// allocating seven full-length arrays on every tick.
+function lastStudyPoints(bars){
+  const n=bars.length;if(!n)return null;
+  const last=bars[n-1],time=last.time,k7=2/8,k9=2/10,k21=2/22,k200=2/201;
+  let e7=null,e9=null,e21=null,e200=null,pv=0,v=0;
+  for(const b of bars){
+    const c=b.close;
+    e7=e7==null?c:c*k7+e7*(1-k7);e9=e9==null?c:c*k9+e9*(1-k9);e21=e21==null?c:c*k21+e21*(1-k21);e200=e200==null?c:c*k200+e200*(1-k200);
+    const q=b.volume||0;pv+=(b.vwap??((b.high+b.low+b.close)/3))*q;v+=q;
+  }
+  const closes=bars.slice(Math.max(0,n-20)).map(b=>b.close);
+  const mean=closes.reduce((a,x)=>a+x,0)/closes.length,sd=Math.sqrt(closes.reduce((a,x)=>a+(x-mean)*(x-mean),0)/closes.length);
+  return{vwap:{time,value:v?pv/v:last.close},ema7:{time,value:e7},ema9:{time,value:e9},ema21:{time,value:e21},ema200:{time,value:e200},
+    bb:{upper:{time,value:mean+2*sd},middle:{time,value:mean},lower:{time,value:mean-2*sd}}};
+}
+function flushTradingChartTicks(){
+  clearTimeout(tvTickFlushTimer);tvTickFlushTimer=null;
+  const from=tvTickDirtyFrom;tvTickDirtyFrom=-1;
+  const lp=document.getElementById("tv-live-price");if(lp&&tvLastTickPrice)lp.textContent=`$${tvLastTickPrice.toFixed(2)}`;
+  if(from<0||!tvCandles||!tvBars.length)return;
+  if(!CHART_WINDOW_MODE&&isChartWindowOpen())return;
+  const start=Math.max(0,Math.min(from,tvDisplayBars.length,tvBars.length-1));
+  for(let index=start;index<tvBars.length;index++){
+    const b=tvBars[index];
+    const displayBar=tvChartMode==="heikin"?heikinAshiBar(b,index?tvDisplayBars[index-1]:null):{time:b.time,open:b.open,high:b.high,low:b.low,close:b.close,volume:b.volume||0};
+    tvDisplayBars[index]=displayBar;
+    tvCandles.update({time:displayBar.time,open:displayBar.open,high:displayBar.high,low:displayBar.low,close:displayBar.close,volume:Number(displayBar.volume)||0});
+    tvVolume.update({time:displayBar.time,value:displayBar.volume,color:displayBar.close>=displayBar.open?"rgba(38,166,154,.55)":"rgba(239,83,80,.55)"});
+  }
+  tvDisplayBars.length=tvBars.length;
+  scheduleFlowCandleLabels();
+  if(tvStudies.vwap||tvStudies.ema7||tvStudies.ema9||tvStudies.ema21||tvStudies.ema200||tvStudies.bb){
+    const d=lastStudyPoints(tvBars);
+    if(tvStudies.vwap)tvVwap.update(d.vwap);if(tvStudies.ema7)tvEma7.update(d.ema7);if(tvStudies.ema9)tvEma9.update(d.ema9);if(tvStudies.ema21)tvEma21.update(d.ema21);if(tvStudies.ema200)tvEma200.update(d.ema200);
+    if(tvStudies.bb){tvBbUpper.update(d.bb.upper);tvBbMiddle.update(d.bb.middle);tvBbLower.update(d.bb.lower);}
+  }
+  refreshSupplyDemandZones();
+  // Live mode follows the newest candle. Manual historical inspection is still
+  // available by scrolling left after the chart has opened.
+  if(CHART_WINDOW_MODE && tvLiveFollow) scrollTradingChartToLatest();
+}
 function updateTradingChartTick(price,eventTimestamp=Date.now()){
-  const lp=document.getElementById("tv-live-price");if(lp)lp.textContent=price?`$${price.toFixed(2)}`:"—";
-  if(!tvBars.length||!price)return;
+  if(price)tvLastTickPrice=price;
+  if(!tvBars.length||!price){const lp=document.getElementById("tv-live-price");if(lp)lp.textContent=price?`$${price.toFixed(2)}`:"—";return;}
   const eventMs=tapeTsMs(eventTimestamp)||Date.now();
   const eventSeconds=Math.floor(eventMs/1000),span=tvTimeframe*60,key=Math.floor(eventSeconds/span)*span;
   let b=tvBars[tvBars.length-1];
@@ -4532,17 +4447,8 @@ function updateTradingChartTick(price,eventTimestamp=Date.now()){
   if(!CHART_WINDOW_MODE&&isChartWindowOpen()){scheduleChartWindowTick(price,eventMs);return;}
   if(!tvCandles)return;
   const index=tvBars.length-1;
-  const displayBar=tvChartMode==="heikin"?heikinAshiBar(b,index?tvDisplayBars[index-1]:null):{time:b.time,open:b.open,high:b.high,low:b.low,close:b.close,volume:b.volume||0};
-  tvDisplayBars[index]=displayBar;tvDisplayBars.length=tvBars.length;
-  tvCandles.update({time:displayBar.time,open:displayBar.open,high:displayBar.high,low:displayBar.low,close:displayBar.close,volume:Number(displayBar.volume)||0});
-  tvVolume.update({time:displayBar.time,value:displayBar.volume,color:displayBar.close>=displayBar.open?"rgba(38,166,154,.55)":"rgba(239,83,80,.55)"});
-  if(tvStudies.flowForce&&!tvFlowForce.map.has(b.time))refreshFlowForceNow(); // new candle: ribbon gets its slot in the same frame
-  scheduleFlowCandleLabels();
-  const d=studyData(tvBars);if(tvStudies.vwap)tvVwap.update(d.vwap[d.vwap.length-1]);if(tvStudies.ema7)tvEma7.update(d.ema7[d.ema7.length-1]);if(tvStudies.ema9)tvEma9.update(d.ema9[d.ema9.length-1]);if(tvStudies.ema21)tvEma21.update(d.ema21[d.ema21.length-1]);if(tvStudies.ema200)tvEma200.update(d.ema200[d.ema200.length-1]);if(tvStudies.bb){tvBbUpper.update(d.bb.upper[d.bb.upper.length-1]);tvBbMiddle.update(d.bb.middle[d.bb.middle.length-1]);tvBbLower.update(d.bb.lower[d.bb.lower.length-1]);}
-  refreshSupplyDemandZones();
-  // Live mode follows the newest candle. Manual historical inspection is still
-  // available by scrolling left after the chart has opened.
-  if(CHART_WINDOW_MODE && tvLiveFollow) scrollTradingChartToLatest();
+  tvTickDirtyFrom=tvTickDirtyFrom<0?index:Math.min(tvTickDirtyFrom,index);
+  scheduleTradingChartTickFlush();
 }
 function setChartTimeframe(tf,btn){
   const next=Number(tf);if(![1,3,5,15,30,60].includes(next))return;
@@ -4564,7 +4470,6 @@ function toggleChartStudy(name,btn){
     // intentionally return early while a detached chart window is open.
     if(tvChart){tvChart.showVolumeProfile=enabled;tvChart.render();}
   }
-  if(name==="flowForce")try{localStorage.setItem("options_swift_flow_force",enabled?"1":"0");}catch(_){}
   applyTradingChartData(false);
   if(CHART_WINDOW_MODE)sendChartWindowCommand("study",{name,value:enabled});
   else if(isChartWindowOpen())scheduleChartWindowSync(true);
@@ -4647,7 +4552,7 @@ function restoreEmbeddedChart(){
   clearInterval(chartWindowCloseTimer);chartWindowCloseTimer=null;
   clearTimeout(chartWindowSyncTimer);chartWindowSyncTimer=null;
   clearTimeout(chartWindowTickTimer);chartWindowTickTimer=null;chartWindowPendingPrice=null;chartWindowPendingTime=null;
-  clearTimeout(chartWindowFlowSyncTimer);chartWindowFlowSyncTimer=null;chartWindowFlowSignature="";
+  clearTimeout(chartWindowFlowSyncTimer);chartWindowFlowSyncTimer=null;chartWindowSent=null;
   chartExternalWindow=null;setDetachedChartState(false);
   if(!CHART_WINDOW_MODE){initTradingChart();applyTradingChartData(true);updateTradingChartStatus();}
 }
@@ -4657,12 +4562,12 @@ function chartWindowLargeOrders(){
 function chartWindowFlowDigest(orders){
   const levels=Object.values(liveWallLevels).map(v=>Number.isFinite(+v)?+v:"").join(":");
   const rawHead=tapePrints[0],rawDigest=rawHead?`${tapeTsMs(rawHead.ts)}:${rawHead.side}:${rawHead.size}:${tapePrints.length}`:`empty:${tapePrints.length}`;
-  return `${chartFlowMinPremium}|ff${flowForceVersion}|${levels}|${rawDigest}|${orders.length}|${orders.slice(0,32).map(o=>`${o.chartFlowId}:${o.prem}:${o.size}:${o.printCount}:${o.capturedAt}`).join("|")}|q${orders.slice(0,400).reduce((a,o)=>a+(o.liveBid||0)*7+(o.liveAsk||0)*13,0).toFixed(2)}`;
+  return `${chartFlowMinPremium}|${levels}|${rawDigest}|${orders.length}|${orders.slice(0,32).map(o=>`${o.chartFlowId}:${o.prem}:${o.size}:${o.printCount}:${o.capturedAt}`).join("|")}|q${orders.slice(0,400).reduce((a,o)=>a+(o.liveBid||0)*7+(o.liveAsk||0)*13,0).toFixed(2)}`;
 }
 function sendChartWindowSnapshot(){
   if(!isChartWindowOpen())return;
-  const largeOrders=chartWindowLargeOrders();chartWindowFlowSignature=chartWindowFlowDigest(largeOrders);
-  postChartWindowMessage(chartExternalWindow,{type:"OPTIONS_SWIFT_CHART_SNAPSHOT",bars:tvBars,largeOrders,candleContractTotals:serializeCandleContractTotals(),flowForce:serializeFlowForce(),flowForceLen,timeframe:tvTimeframe,chartMode:tvChartMode,chartTheme:tvChartTheme,flowMarkMinPremium:chartFlowMinPremium,studies:{...tvStudies},colors:{...tvColors},liveWallLevels:{...liveWallLevels},gammaFlip:levelFromText("gex-flip"),gammaFlipState:{...gammaFlipState},spyPrice,supplyDemandEnabled:tvSupplyDemandEnabled,supplyDemandSignals:tvSupplyDemandSignals,sdGexContext});
+  const {largeOrders,candleContractTotals}=rememberChartWindowFlow(chartWindowFlowState());
+  postChartWindowMessage(chartExternalWindow,{type:"OPTIONS_SWIFT_CHART_SNAPSHOT",bars:tvBars,largeOrders,candleContractTotals,timeframe:tvTimeframe,chartMode:tvChartMode,chartTheme:tvChartTheme,flowMarkMinPremium:chartFlowMinPremium,studies:{...tvStudies},colors:{...tvColors},liveWallLevels:{...liveWallLevels},gammaFlip:levelFromText("gex-flip"),gammaFlipState:{...gammaFlipState},spyPrice,supplyDemandEnabled:tvSupplyDemandEnabled,supplyDemandSignals:tvSupplyDemandSignals,sdGexContext});
 }
 function scheduleChartWindowSync(immediate=false){
   if(!isChartWindowOpen())return;
@@ -4679,19 +4584,60 @@ function scheduleChartWindowTick(price,eventTimestamp=Date.now()){
   chartWindowPendingPrice=next;chartWindowPendingTime=tapeTsMs(eventTimestamp)||Date.now();if(chartWindowTickTimer)return;
   chartWindowTickTimer=setTimeout(()=>{chartWindowTickTimer=null;sendChartWindowTick();},80);
 }
+// Section 4d.2: the popup used to receive every $200K+ order and every candle's contract
+// totals every 300 ms. Each order also carried its latest option
+// quote, which the popup never reads, so a quote tick alone triggered a full resend.
+// postMessage copies the whole payload on the main thread of both windows. Now the
+// dashboard remembers what the popup holds and sends only rows that changed or vanished,
+// at most every CHART_WINDOW_FLOW_SYNC_MS, plus a full resync every CHART_WINDOW_FULL_RESYNC_MS
+// as a safety net.
+const CHART_WINDOW_FLOW_SYNC_MS=750,CHART_WINDOW_FULL_RESYNC_MS=60000;
+// Only fields the popup draws. Live quotes and capturedAt are deliberately left out.
+function chartFlowOrderSig(o){return `${o.ts}|${o.prem}|${o.size}|${o.price}|${o.printCount}|${o.orderType}`;}
+function candleTotalsSig(r){return `${r.callContracts}|${r.putContracts}|${r.callPremium}|${r.putPremium}|${r.prints}`;}
+function diffKeyedRows(previous,rows,keyOf,sigOf){
+  const next=new Map(),upserts=[],removed=[];
+  for(const row of rows){const key=keyOf(row),sig=sigOf(row);next.set(key,sig);if(previous.get(key)!==sig)upserts.push(row);}
+  for(const key of previous.keys())if(!next.has(key))removed.push(key);
+  return{next,upserts,removed};
+}
+function chartWindowFlowState(){
+  return{largeOrders:chartWindowLargeOrders(),candleContractTotals:serializeCandleContractTotals()};
+}
+function rememberChartWindowFlow(state){
+  chartWindowSent={
+    orders:new Map(state.largeOrders.map(o=>[o.chartFlowId,chartFlowOrderSig(o)])),
+    totals:new Map(state.candleContractTotals.map(r=>[r.time,candleTotalsSig(r)])),
+    minPremium:chartFlowMinPremium,levels:JSON.stringify(liveWallLevels),at:Date.now()
+  };
+  return state;
+}
+function chartWindowFlowMessage(state){
+  if(!chartWindowSent||Date.now()-chartWindowSent.at>CHART_WINDOW_FULL_RESYNC_MS){
+    rememberChartWindowFlow(state);
+    return{type:"OPTIONS_SWIFT_CHART_FLOW_SYNC",...state,flowMarkMinPremium:chartFlowMinPremium,liveWallLevels:{...liveWallLevels}};
+  }
+  const sent=chartWindowSent,levels=JSON.stringify(liveWallLevels);
+  const orders=diffKeyedRows(sent.orders,state.largeOrders,o=>o.chartFlowId,chartFlowOrderSig);
+  const totals=diffKeyedRows(sent.totals,state.candleContractTotals,r=>r.time,candleTotalsSig);
+  const changed=[orders,totals].some(d=>d.upserts.length||d.removed.length)||sent.minPremium!==chartFlowMinPremium||sent.levels!==levels;
+  if(!changed)return null;
+  chartWindowSent={orders:orders.next,totals:totals.next,minPremium:chartFlowMinPremium,levels,at:sent.at};
+  const delta=d=>({upserts:d.upserts,removed:d.removed});
+  return{type:"OPTIONS_SWIFT_CHART_FLOW_SYNC",delta:true,largeOrders:delta(orders),candleContractTotals:delta(totals),flowMarkMinPremium:chartFlowMinPremium,liveWallLevels:{...liveWallLevels}};
+}
 function sendChartWindowFlowSync(force=false){
   if(!isChartWindowOpen())return;
-  const largeOrders=chartWindowLargeOrders(),signature=chartWindowFlowDigest(largeOrders);
-  if(!force&&signature===chartWindowFlowSignature)return;
-  chartWindowFlowSignature=signature;
-  postChartWindowMessage(chartExternalWindow,{type:"OPTIONS_SWIFT_CHART_FLOW_SYNC",largeOrders,candleContractTotals:serializeCandleContractTotals(),flowForce:serializeFlowForce(),flowMarkMinPremium:chartFlowMinPremium,liveWallLevels:{...liveWallLevels}});
+  if(force)chartWindowSent=null;
+  const message=chartWindowFlowMessage(chartWindowFlowState());
+  if(message)postChartWindowMessage(chartExternalWindow,message);
 }
 function scheduleChartWindowFlowSync(force=false){
   scheduleChartFlowBroadcast(force);
   if(!isChartWindowOpen())return;
   if(force){clearTimeout(chartWindowFlowSyncTimer);chartWindowFlowSyncTimer=null;sendChartWindowFlowSync(true);return;}
   if(chartWindowFlowSyncTimer)return;
-  chartWindowFlowSyncTimer=setTimeout(()=>{chartWindowFlowSyncTimer=null;sendChartWindowFlowSync(false);},300);
+  chartWindowFlowSyncTimer=setTimeout(()=>{chartWindowFlowSyncTimer=null;sendChartWindowFlowSync(false);},CHART_WINDOW_FLOW_SYNC_MS);
 }
 function postChartWindowMessage(target,message){
   if(DEMO_MODE) message.demo=true;
@@ -4700,13 +4646,11 @@ function postChartWindowMessage(target,message){
 function sendChartWindowCommand(command,value){if(CHART_WINDOW_MODE&&window.opener&&!window.opener.closed)postChartWindowMessage(window.opener,{type:"OPTIONS_SWIFT_CHART_COMMAND",command,value});}
 function receiveChartWindowSnapshot(data){
   lastOpenerFlowSyncAt=Date.now();
-  receiveFlowForce(data.flowForce);
-  if(FLOW_FORCE_LENGTHS.includes(+data.flowForceLen)){flowForceLen=+data.flowForceLen;const ffSel=document.getElementById("tv-flowforce-len");if(ffSel)ffSel.value=String(flowForceLen);}
   const shouldFit=!tvBars.length||tvTimeframe!==+data.timeframe;
   tvBars=Array.isArray(data.bars)?data.bars:[];tvTimeframe=+data.timeframe||1;tvLoadedTf=tvTimeframe;tvChartMode=data.chartMode==="heikin"?"heikin":"candles";tvChartTheme=data.chartTheme==="white"?"white":"dark";if(data.sdGexContext)sdGexContext=data.sdGexContext;if(data.gammaFlipState)gammaFlipState=data.gammaFlipState;
   if(FLOW_MARK_PREMIUM_LEVELS.has(+data.flowMarkMinPremium))chartFlowMinPremium=+data.flowMarkMinPremium;
   Object.assign(tvStudies,data.studies||{});Object.assign(tvColors,data.colors||{});liveWallLevels=data.liveWallLevels||liveWallLevels;spyPrice=Number(data.spyPrice)||spyPrice;if(typeof data.supplyDemandEnabled==="boolean")tvSupplyDemandEnabled=data.supplyDemandEnabled;if(Array.isArray(data.supplyDemandSignals))tvSupplyDemandSignals=data.supplyDemandSignals.slice(-40);
-  chartFlowOrders=(Array.isArray(data.largeOrders)?data.largeOrders:[]).map(normalizeChartFlowOrder).filter(Boolean);chartFlowArchiveLoaded=true;
+  setSyncedChartFlowOrders(data.largeOrders);chartFlowArchiveLoaded=true;
   chartFlowVersion++;flowVolumeCache=null; // invalidate flow-mark cache so new orders draw immediately
   receiveCandleContractTotals(data.candleContractTotals);
   tapeGroupedCache=[...chartFlowOrders];tapeGroupedCacheAt=Date.now();tapeGroupedDirty=false;tapePrints=[];
@@ -4727,16 +4671,17 @@ function receiveChartWindowSnapshot(data){
 }
 function receiveChartWindowFlowSync(data){
   lastOpenerFlowSyncAt=Date.now();
-  receiveFlowForce(data.flowForce);
+  // delta:true carries { upserts, removed } per collection (section 4d.2); otherwise full arrays.
   if(FLOW_MARK_PREMIUM_LEVELS.has(+data.flowMarkMinPremium))chartFlowMinPremium=+data.flowMarkMinPremium;
   liveWallLevels=data.liveWallLevels||liveWallLevels;
-  chartFlowOrders=(Array.isArray(data.largeOrders)?data.largeOrders:[]).map(normalizeChartFlowOrder).filter(Boolean);chartFlowArchiveLoaded=true;
+  setSyncedChartFlowOrders(data.largeOrders,!!data.delta);chartFlowArchiveLoaded=true;
   chartFlowVersion++;flowVolumeCache=null; // invalidate flow-mark cache so new orders draw immediately
-  receiveCandleContractTotals(data.candleContractTotals);
+  if(data.delta)applyKeyedDelta(tvCandleContractTotals,data.candleContractTotals,candleContractTotalsEntry,Number);
+  else receiveCandleContractTotals(data.candleContractTotals);
   tapeGroupedCache=[...chartFlowOrders];tapeGroupedCacheAt=Date.now();tapeGroupedDirty=false;tapePrints=[];
   setChartFlowStorageStatus(`● ${chartFlowOrders.length.toLocaleString()} stored $200K+ order${chartFlowOrders.length===1?"":"s"} · synced from dashboard`,"#34d399");
   const flowSelect=document.getElementById("tv-flow-premium-select");if(flowSelect)flowSelect.value=String(chartFlowMinPremium);
-  refreshFlowVolumeSeries();refreshFlowForceSeries();scheduleFlowCandleLabels();refreshChartLevels();
+  refreshFlowVolumeSeries();scheduleFlowCandleLabels();refreshChartLevels();
 }
 async function handleChartWindowMessage(event){
   if(event.origin!==location.origin)return;
@@ -4763,7 +4708,6 @@ async function handleChartWindowMessage(event){
   else if(data.command==="study"&&data.value?.name in tvStudies){tvStudies[data.value.name]=!!data.value.value;scheduleChartWindowSync(true);}
   else if(data.command==="supplyDemand"){tvSupplyDemandEnabled=!!data.value;refreshSupplyDemandZones();scheduleChartWindowSync(true);}
   else if(data.command==="flowPremium"&&FLOW_MARK_PREMIUM_LEVELS.has(+data.value)){setChartFlowMinPremium(+data.value,true);scheduleChartWindowSync(true);}
-  else if(data.command==="flowForceLen"&&FLOW_FORCE_LENGTHS.includes(+data.value)){setFlowForceLength(+data.value,true);scheduleChartWindowSync(true);}
   else if(data.command==="color"&&data.value?.name in tvColors){tvColors[data.value.name]=data.value.color;scheduleChartWindowSync(true);}
   else if(data.command==="background"){setChartBackground(data.value,true);scheduleChartWindowSync(true);}
 }
@@ -4773,12 +4717,17 @@ async function handleChartWindowMessage(event){
 // that link is gone and the chart got candles but ZERO flow orders. This channel
 // delivers $200K+ grouped orders to every chart window regardless of the link.
 const CHART_FLOW_CHANNEL_NAME=dataKey("options-swift-chart-flow-v1");
+// The channel is the fallback for chart windows the dashboard cannot reach by postMessage.
+// Structured-cloning the whole flow state every 400 ms costs every dashboard even with no
+// chart window open, so broadcast only while some window has asked within this window.
+const CHART_FLOW_LISTENER_TTL_MS=15000,CHART_FLOW_LISTENER_HEARTBEAT_MS=5000;
 function broadcastChartFlow(force=false){
   if(CHART_WINDOW_MODE||!chartFlowChannel)return;
+  if(Date.now()-chartFlowListenerSeenAt>CHART_FLOW_LISTENER_TTL_MS)return;
   const largeOrders=chartWindowLargeOrders(),sig=chartWindowFlowDigest(largeOrders);
   if(!force&&sig===chartFlowBroadcastSig)return;
   chartFlowBroadcastSig=sig;
-  try{chartFlowChannel.postMessage({type:"flow",expiration:getSelectedExpiry(),largeOrders,candleContractTotals:serializeCandleContractTotals(),flowForce:serializeFlowForce(),liveWallLevels:{...liveWallLevels},sentAt:Date.now()});}catch(e){console.warn("Chart flow broadcast skipped",e);}
+  try{chartFlowChannel.postMessage({type:"flow",expiration:getSelectedExpiry(),largeOrders,candleContractTotals:serializeCandleContractTotals(),liveWallLevels:{...liveWallLevels},sentAt:Date.now()});}catch(e){console.warn("Chart flow broadcast skipped",e);}
 }
 function scheduleChartFlowBroadcast(force=false){
   if(CHART_WINDOW_MODE||!chartFlowChannel)return;
@@ -4790,14 +4739,13 @@ function receiveBroadcastChartFlow(m){
   // A live opener link is authoritative; use the channel only when it is silent.
   if(Date.now()-lastOpenerFlowSyncAt<5000)return;
   if(isValidExpiry(m.expiration)&&m.expiration!==getSelectedExpiry()){const inp=document.getElementById("expiry-select");if(inp)inp.value=m.expiration;try{localStorage.setItem(EXPIRY_STORAGE_KEY,m.expiration);}catch(_){}}
-  receiveFlowForce(m.flowForce);
   if(m.liveWallLevels)liveWallLevels=m.liveWallLevels;
-  chartFlowOrders=(Array.isArray(m.largeOrders)?m.largeOrders:[]).map(normalizeChartFlowOrder).filter(Boolean);chartFlowArchiveLoaded=true;
+  setSyncedChartFlowOrders(m.largeOrders);chartFlowArchiveLoaded=true;
   chartFlowVersion++;flowVolumeCache=null;
   receiveCandleContractTotals(m.candleContractTotals);
   tapeGroupedCache=[...chartFlowOrders];tapeGroupedCacheAt=Date.now();tapeGroupedDirty=false;tapePrints=[];
   setChartFlowStorageStatus(`● ${chartFlowOrders.length.toLocaleString()} stored $200K+ order${chartFlowOrders.length===1?"":"s"} · synced via channel`,"#34d399");
-  refreshFlowVolumeSeries();refreshFlowForceSeries();scheduleFlowCandleLabels();refreshChartLevels();
+  refreshFlowVolumeSeries();scheduleFlowCandleLabels();refreshChartLevels();
 }
 function initChartFlowChannel(){
   if(!("BroadcastChannel" in globalThis))return;
@@ -4810,11 +4758,20 @@ function initChartFlowChannel(){
         try{postChartWindowMessage(window.opener,{type:"OPTIONS_SWIFT_CHART_READY"});}catch(_){}
       }
     }else if(m.type==="hello"){
+      chartFlowListenerSeenAt=Date.now();
       scheduleChartFlowBroadcast(true);
+    }else if(m.type==="listening"){
+      chartFlowListenerSeenAt=Date.now();
     }
   };
   if(CHART_WINDOW_MODE){
     chartFlowChannel.postMessage({type:"hello"});
+    // Keep the dashboards broadcasting while this window has no working opener link
+    // (no opener, or the opener has stopped syncing it).
+    setInterval(()=>{
+      const linked=window.opener&&!window.opener.closed&&Date.now()-lastOpenerFlowSyncAt<10000;
+      if(!linked)try{chartFlowChannel.postMessage({type:"listening"});}catch(_){}
+    },CHART_FLOW_LISTENER_HEARTBEAT_MS);
   }else{
     chartFlowChannel.postMessage({type:"dashboard-ready"});
     setInterval(()=>scheduleChartFlowBroadcast(false),3000); // heartbeat; skipped when unchanged
@@ -4914,7 +4871,7 @@ function switchTab(btn,name){
   document.querySelectorAll(".tabs .btn:not(#ar-btn)").forEach(b=>b.classList.remove("on"));
   btn.classList.add("on");
   if(name==="imbalance")requestAnimationFrame(paintStrikeVolumeChart);
-  if(name==="chart"&&!isChartWindowOpen()) setTimeout(()=>{initTradingChart();loadTradingChart(false);scheduleFlowCandleLabels();},30);
+  if(name==="chart"&&!isChartWindowOpen()) setTimeout(()=>{initTradingChart();loadTradingChart(false);flushTradingChartTicks();scheduleFlowCandleLabels();},30);
 }
 function setCt(v){
   resetTapePage();
@@ -5070,15 +5027,25 @@ function handleMassiveQuote(msg){
   if(!pressureQuoteRenderTimer && document.getElementById("tc-flow")?.classList.contains("on")){
     pressureQuoteRenderTimer=setTimeout(()=>{
       pressureQuoteRenderTimer=null;
-      if(document.getElementById("tc-flow")?.classList.contains("on")){
+      // A trade-driven redraw already pending will show the new marks too.
+      if(!tapeRenderTimer&&document.getElementById("tc-flow")?.classList.contains("on"))measureTapeRender(()=>{
         renderPressureTape(true);
         renderFlowTape();
-      }
-    },500);
+      });
+    },tapeRenderDelay(500));
   }
 }
 
-function classifyOrderPressure(sym,type,price,tradeTs,conditions){
+// The server attaches the NBBO prevailing when the trade arrived (bp/ap/qt). Quotes reach
+// the browser in 100 ms batches holding only each contract's latest quote, so the local
+// history is often 100-200 ms behind the trade; the attached quote is preferred.
+function tradeAttachedQuote(msg,tradeTs){
+  const bid=Number(msg?.bp),ask=Number(msg?.ap),ts=normalizeOptionWsTs(msg?.qt);
+  if(!(msg?.bp!=null&&msg?.ap!=null&&msg?.qt!=null))return null;
+  if(!Number.isFinite(bid)||!Number.isFinite(ask)||bid<0||ask<=0||ask<bid||ts>tradeTs)return null;
+  return{bid,ask,ts};
+}
+function classifyOrderPressure(sym,type,price,tradeTs,conditions,attachedQuote=null){
   const conds = (Array.isArray(conditions)?conditions:[]).map(Number).filter(Number.isFinite);
   if(conds.some(c=>CANCELED_OPTION_CONDITIONS.has(c))) return {skip:true};
 
@@ -5086,7 +5053,8 @@ function classifyOrderPressure(sym,type,price,tradeTs,conditions){
   const isMultiLeg = conds.some(c=>MULTILEG_OPTION_CONDITIONS.has(c));
   const isISO = conds.includes(219);
   const history = optionQuoteMap.get(sym) || [];
-  const quote = [...history].reverse().find(q=>q.ts<=tradeTs);
+  const local = [...history].reverse().find(q=>q.ts<=tradeTs);
+  const quote = attachedQuote&&(!local||attachedQuote.ts>=local.ts)?attachedQuote:local;
 
   if(isMultiLeg) return {direction:"UNCLEAR",execution:"MULTI-LEG",quality:"MULTI-LEG",bid:quote?.bid,ask:quote?.ask};
   if(isLate) return {direction:"UNCLEAR",execution:"LATE PRINT",quality:"LATE",bid:quote?.bid,ask:quote?.ask};
@@ -5139,11 +5107,10 @@ function handleMassiveTrade(msg){
   // Enrich with IV/delta from latest chain snapshot if we have it
   const c = chain.find(x => x.details?.strike_price === strike && x.details?.contract_type === type);
 
-  const cls = classifyOrderPressure(msg.sym,type,price,ts,conditions);
+  const cls = classifyOrderPressure(msg.sym,type,price,ts,conditions,tradeAttachedQuote(msg,ts));
   lastOptionTradeTs=Date.now();
   if(!cls.skip){
     recordCandleContracts(ts,type,size,prem);
-    flowForceRecord(ts,prem,c?.greeks?.delta,cls.direction,"live");
   }
   tapePrints.unshift({
     sym: msg.sym,
@@ -5178,10 +5145,23 @@ function handleMassiveTrade(msg){
   scheduleTapeRender();
 }
 
-// Throttle renders: bursts of ticks shouldn't trigger 100 layouts/sec
+// Throttle renders: bursts of ticks shouldn't trigger 100 layouts/sec.
+// A full redraw (regroup the raw prints, rebuild 200 rows, premium walls) takes 100-200 ms
+// once the tape holds thousands of prints. Redrawing every 100 ms then kept the main thread
+// busy without pause and the tape fell further behind. The next redraw now waits at least
+// twice as long as the last one took, so at least half of the time stays free.
+const TAPE_RENDER_MIN_MS=100,TAPE_RENDER_MAX_MS=1000;
+let tapeRenderCostMs=0;
+function tapeRenderDelay(minimum=TAPE_RENDER_MIN_MS){
+  return Math.max(minimum,Math.min(TAPE_RENDER_MAX_MS,Math.round(tapeRenderCostMs*2)));
+}
+function measureTapeRender(work){
+  const started=performance.now();
+  try{work();}finally{tapeRenderCostMs=performance.now()-started;}
+}
 function scheduleTapeRender(){
   if(tapeRenderTimer) return;
-  tapeRenderTimer = setTimeout(() => {
+  tapeRenderTimer = setTimeout(() => measureTapeRender(() => {
     tapeRenderTimer = null;
     // Only re-render if the flow tape tab is visible (cheap guard)
     if(document.getElementById("tc-flow")?.classList.contains("on")){
@@ -5199,7 +5179,7 @@ function scheduleTapeRender(){
       refreshFlowVolumeSeries();
       scheduleFlowCandleLabels();
     }
-  }, 100);
+  }), tapeRenderDelay());
 }
 
 // ── WS range filter UI ────────────────────────────────────────────────────────
@@ -5447,7 +5427,6 @@ if(CHART_WINDOW_MODE){
   initExpirySelector();
   initPressureContinuity();
   loadTape();
-  loadFlowForce();
   loadCandleContractTotals();
   startTapeRetentionWatch();
   document.addEventListener("visibilitychange",()=>{if(!document.hidden){expireFlowTape(true);paintStrikeVolumeChart();}});
@@ -5480,7 +5459,7 @@ if(CHART_WINDOW_MODE){
     const status=document.getElementById("tape-status-filter"); if(status) status.value=tapeStatusFilter;
     renderFlowTape();
   });
-  window.addEventListener("pagehide",()=>{clearInterval(chartReconcileTimer);persistTape();persistChartFlowArchive();persistFlowForce();persistCandleContractTotals();});
+  window.addEventListener("pagehide",()=>{clearInterval(chartReconcileTimer);persistTape();persistChartFlowArchive();persistCandleContractTotals();});
   window.addEventListener("beforeunload",persistTape);
 }
 

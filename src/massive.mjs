@@ -1,6 +1,9 @@
 import { errorDetails, log } from "./logger.mjs";
 
 const OPTION_SYMBOL = /^O:SPY(\d{6})([CP])(\d{8})$/;
+const RECENT_QUOTES_PER_SYMBOL = 4;
+// SPY NBBO changes far more often than the browser needs (it only uses it to reject bad prints).
+const STOCK_QUOTE_FLUSH_MS = 250;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export class UpstreamError extends Error {
@@ -353,6 +356,28 @@ export class MassiveProvider {
     this.optionSubscriptions = new Set();
     this.pendingQuotes = new Map();
     this.quoteTimer = null;
+    // Last few NBBO quotes per option symbol, recorded the moment they arrive (before the
+    // 100 ms batch). Each trade carries the prevailing one, because the browser only sees
+    // the batched quotes and would otherwise classify against a quote 100-200 ms old.
+    this.recentQuotes = new Map();
+    this.pendingStockQuote = null;
+    this.stockQuoteTimer = null;
+  }
+
+  rememberQuote(symbol, quote) {
+    let list = this.recentQuotes.get(symbol);
+    if (!list) this.recentQuotes.set(symbol, list = []);
+    list.push(quote);
+    if (list.length > RECENT_QUOTES_PER_SYMBOL) list.shift();
+  }
+
+  /** Latest quote at or before the trade time (quotes can arrive slightly out of order). */
+  prevailingQuote(symbol, tradeTimestamp) {
+    const list = this.recentQuotes.get(symbol);
+    if (!list) return null;
+    let best = null;
+    for (const quote of list) if (quote.t <= tradeTimestamp && (!best || quote.t >= best.t)) best = quote;
+    return best;
   }
 
   start() {
@@ -433,7 +458,7 @@ export class MassiveProvider {
     const disconnect = event => {
       if (this.stopped || this.sockets[kind] !== socket) return;
       this.sockets[kind] = null;
-      if (kind === "options") this.optionSubscriptions.clear();
+      if (kind === "options") { this.optionSubscriptions.clear(); this.recentQuotes.clear(); }
       if (this.config.massiveWsLogs) {
         if (event.type === "error") {
           log("warn", "massive.ws.error", {
@@ -473,7 +498,15 @@ export class MassiveProvider {
       const bid = finite(message.bp, { min: 0.0001, max: 1_000_000 });
       const ask = finite(message.ap, { min: 0.0001, max: 1_000_000 });
       if (bid != null && ask != null && ask >= bid) {
-        this.hub.publish("stock_quote", { bid, ask, timestamp: safeTimestamp(message.t) });
+        // Coalesce: publish only the latest SPY NBBO every STOCK_QUOTE_FLUSH_MS instead of every update.
+        this.pendingStockQuote = { bid, ask, timestamp: safeTimestamp(message.t) };
+        this.stockQuoteTimer ??= setTimeout(() => {
+          this.stockQuoteTimer = null;
+          const quote = this.pendingStockQuote;
+          this.pendingStockQuote = null;
+          if (quote) this.hub.publish("stock_quote", quote);
+        }, STOCK_QUOTE_FLUSH_MS);
+        this.stockQuoteTimer.unref?.();
       }
       return;
     }
@@ -498,6 +531,7 @@ export class MassiveProvider {
         as: finite(message.as, { min: 0, max: 100_000_000 }) ?? 0,
         t: safeTimestamp(message.t)
       };
+      this.rememberQuote(message.sym, quote);
       this.pendingQuotes.set(message.sym, quote);
       this.scheduleQuoteFlush();
       return;
@@ -513,6 +547,8 @@ export class MassiveProvider {
       x: finite(message.x ?? message.exchange, { min: 0, max: 10000 }),
       q: finite(message.q, { min: 0, max: Number.MAX_SAFE_INTEGER })
     };
+    const nbbo = this.prevailingQuote(message.sym, trade.t);
+    if (nbbo) Object.assign(trade, { bp: nbbo.bp, ap: nbbo.ap, qt: nbbo.t });
     this.hub.publish("option_trade", trade, { expiry: parsed.expiry });
   }
 
@@ -550,13 +586,17 @@ export class MassiveProvider {
     };
     sendBatches("unsubscribe", unsubscribe);
     sendBatches("subscribe", subscribe);
-    for (const symbol of unsubscribe) this.optionSubscriptions.delete(symbol);
+    for (const symbol of unsubscribe) {
+      this.optionSubscriptions.delete(symbol);
+      this.recentQuotes.delete(symbol);
+    }
     for (const symbol of subscribe) this.optionSubscriptions.add(symbol);
   }
 
   stop() {
     this.stopped = true;
     clearTimeout(this.quoteTimer);
+    clearTimeout(this.stockQuoteTimer);
     for (const kind of ['stocks', 'options']) {
       clearTimeout(this.reconnectTimers[kind]);
       this.reconnectTimers[kind] = null;
@@ -565,5 +605,6 @@ export class MassiveProvider {
       try { socket?.close(); } catch {}
     }
     this.optionSubscriptions.clear();
+    this.recentQuotes.clear();
   }
 }

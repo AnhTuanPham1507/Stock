@@ -2,6 +2,13 @@ function serializeEvent(id, type, data) {
   return `id: ${id}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
+// Only option trades are replayed after a reconnect: they are the events a gap would lose
+// for good. Quotes, SPY ticks and statuses are superseded by the next one, and storing them
+// used to fill the whole replay buffer within about a second at the open, so every
+// reconnect (one per SSE_MAX_CONNECTION_MS per client) fell back to "resync" and dropped
+// the option prints sent while the browser was reconnecting.
+const REPLAYED_EVENT_TYPES = new Set(["option_trade"]);
+
 function audienceMatches(client, audience) {
   return !audience?.expiry || audience.expiry === client.expiry;
 }
@@ -12,6 +19,9 @@ export class SseHub {
     this.clients = new Set();
     this.sequence = 0;
     this.replay = [];
+    // Id of the newest replayable event that has been evicted. A client whose Last-Event-ID is
+    // older than this may have missed one, so it must resync instead of replaying.
+    this.replayFloor = 0;
     this.changeHandler = null;
     this.heartbeat = setInterval(() => this.sendHeartbeats(), config.sseHeartbeatMs);
     this.heartbeat.unref?.();
@@ -86,11 +96,15 @@ export class SseHub {
   }
 
   publish(type, data, audience = null) {
-    const entry = { id: ++this.sequence, type, data, audience };
-    this.replay.push(entry);
-    if (this.replay.length > this.config.sseReplaySize) this.replay.shift();
+    const id = ++this.sequence;
+    // Serialize once for every subscriber instead of once per client.
+    const chunk = serializeEvent(id, type, data);
+    if (REPLAYED_EVENT_TYPES.has(type)) {
+      this.replay.push({ id, chunk, audience });
+      if (this.replay.length > this.config.sseReplaySize) this.replayFloor = this.replay.shift().id;
+    }
     for (const client of this.clients) {
-      if (audienceMatches(client, audience)) this.enqueue(client, serializeEvent(entry.id, type, data));
+      if (audienceMatches(client, audience)) this.enqueue(client, chunk);
     }
   }
 
@@ -99,15 +113,12 @@ export class SseHub {
   }
 
   replayFrom(client, lastId) {
-    const oldest = this.replay[0]?.id;
-    if (oldest && lastId < oldest - 1) {
+    if (lastId < this.replayFloor) {
       this.sendDirect(client, "resync", { reason: "replay-window-expired" });
       return;
     }
     for (const entry of this.replay) {
-      if (entry.id > lastId && audienceMatches(client, entry.audience)) {
-        this.enqueue(client, serializeEvent(entry.id, entry.type, entry.data));
-      }
+      if (entry.id > lastId && audienceMatches(client, entry.audience)) this.enqueue(client, entry.chunk);
     }
   }
 

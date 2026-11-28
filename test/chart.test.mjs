@@ -49,31 +49,13 @@ test('candle scanner recognizes engulfing and rejects malformed OHLC',()=>{
   assert.ok(ctx.osCandlePatterns(rows,1).some(p=>p.name==='Bullish Engulfing'&&p.bias===1));
   assert.equal(ctx.osCandlePatterns([{open:102,close:100,high:101,low:99}],0).length,0);
 });
-test('Flow Force weights premium by absolute delta and resets rolling windows between sessions',()=>{
-  const ctx=context(['buildFlowForceRows'],`let tvTimeframe=1,flowForceLen=2;let tvBars=[{time:60},{time:120},{time:180},{time:18060}];let flowForceLedger=new Map([[60,{bull:500,bear:0,live:500}],[120,{bull:0,bear:100,estimated:100}],[18060,{bull:0,bear:200,live:200}]]);`);
-  const rows=ctx.buildFlowForceRows();
-  assert.equal(rows.get(60).score,100);
-  assert.ok(Math.abs(rows.get(120).score-66.6666666667)<1e-6);
-  assert.equal(rows.get(180).score,-100);
-  assert.equal(rows.get(18060).wBull,0);
-  assert.equal(rows.get(18060).score,-100);
-});
-test('Flow Force does not invent delta or classify unclear trades',()=>{
-  const ctx=context(['flowForceRecord'],`const CHART_WINDOW_MODE=false;let flowForceLedger=new Map(),flowForceVersion=0;function tapeTsMs(v){return Number(v);}function scheduleFlowForceRefresh(){}function scheduleFlowForcePersist(){}`);
-  ctx.flowForceRecord(1800000000000,200000,undefined,'BULLISH');
-  ctx.flowForceRecord(1800000000000,200000,.5,'UNCLEAR');
-  assert.equal(vm.runInContext('flowForceLedger.size',ctx),0);
-  ctx.flowForceRecord(1800000000000,200000,-.5,'BULLISH','live');
-  assert.equal(vm.runInContext('[...flowForceLedger.values()][0].bull',ctx),100000);
-  assert.equal(vm.runInContext('[...flowForceLedger.values()][0].live',ctx),100000);
-});
 test('candle lookup never bridges a session gap for a flow print',()=>{
   const ctx=context(['tapeTsMs','resolveFlowCandleEntry'],'let tvTimeframe=1,tvBars=[];');
   const start=1800000000,input=[{time:start},{time:start+60},{time:start+3000}];
   assert.equal(ctx.resolveFlowCandleEntry((start+30)*1000,input)?.bar.time,start);
   assert.equal(ctx.resolveFlowCandleEntry((start+1000)*1000,input),null);
 });
-test('SSE trade integration records one weighted force per unique valid print',()=>{
+test('SSE trade integration records each unique valid print once in the candle contract totals',()=>{
   const ctx=context(['handleMassiveTrade'],`
     let chain=[{details:{strike_price:562,contract_type:'call'},greeks:{delta:.5}}];
     let seenOptionTradeKeys=new Set(),seenOptionTradeQueue=[],tapePrints=[],tapeGroupedDirty=false,lastOptionTradeTs=0,massiveTradeCount=0;
@@ -82,16 +64,17 @@ test('SSE trade integration records one weighted force per unique valid print',(
     function getSelectedExpiry(){return '2026-10-28';}
     function normalizeOptionWsTs(t){return t;}
     function classifyOrderPressure(sym,type,price,ts,conditions){return conditions.includes(201)?{skip:true}:{direction:'BULLISH',execution:'ASK BUY'};}
-    function recordCandleContracts(){}
-    function flowForceRecord(...args){captures.push(args);}
+    function recordCandleContracts(...args){captures.push(args);}
+    function tradeAttachedQuote(){return null;}
     function scheduleTapePersist(){}function scheduleChartFlowArchive(){}function addPressurePrint(){}function scheduleTapeRender(){}
   `);
   const trade={sym:'O:SPY261028C00562000',p:2.05,s:1200,q:1,t:1800000000000,c:[]};
   ctx.handleMassiveTrade(trade);ctx.handleMassiveTrade(trade);
   ctx.handleMassiveTrade({...trade,q:2,c:[201]});
   assert.equal(vm.runInContext('captures.length',ctx),1);
-  assert.equal(vm.runInContext('captures[0][1]',ctx),246000);
-  assert.equal(vm.runInContext('captures[0][2]',ctx),.5);
+  assert.equal(vm.runInContext('captures[0][1]',ctx),'call');
+  assert.equal(vm.runInContext('captures[0][2]',ctx),1200);
+  assert.equal(vm.runInContext('captures[0][3]',ctx),246000);
 });
 test('a standalone chart changes timeframe locally and rejects unsupported intervals',()=>{
   const ctx=context(['setChartTimeframe'],`
@@ -132,4 +115,114 @@ test('the complete chart markup and CSP action allowlist ship together',()=>{
   for(const match of chart.matchAll(/data-on\w+="([A-Za-z_$][\w$]*)\(/g))assert.ok(new RegExp(`\\b${match[1]}\\b`).test(allowlist),match[1]);
   assert.match(code,/if\(event\.origin!==location\.origin\)return;/);
   assert.doesNotMatch(code,/postMessage\([^\n]*,"\*"\)/);
+});
+test('lastStudyPoints matches the final point of the full studyData recompute',()=>{
+  const ctx=context(['emaData','bollingerData','studyData','lastStudyPoints']);
+  for(const n of [1,5,20,250]){
+    const input=bars(n).map((b,i)=>({...b,close:b.close+Math.sin(i)*.7,volume:50+i%13,vwap:i%3?b.close:undefined}));
+    const full=ctx.studyData(input),last=ctx.lastStudyPoints(input);
+    for(const key of ['vwap','ema7','ema9','ema21','ema200'])assert.deepEqual(last[key],full[key].at(-1),`${key} for ${n} bars`);
+    for(const key of ['upper','middle','lower'])assert.deepEqual(last.bb[key],full.bb[key].at(-1),`bb.${key} for ${n} bars`);
+  }
+});
+test('embedded chart coalesces a burst of SPY ticks into one flush',()=>{
+  const ctx=context(['tapeTsMs','heikinAshiBar','scheduleTradingChartTickFlush','cancelTradingChartTickFlush','lastStudyPoints','flushTradingChartTicks','updateTradingChartTick'],`
+    const CHART_WINDOW_MODE=false,CHART_TICK_FLUSH_MS=80,CHART_TICK_FLUSH_HIDDEN_MS=1000;
+    let tvTickDirtyFrom=-1,tvTickFlushTimer=null,tvLastTickPrice=null,tvTimeframe=1,tvChartMode='candles',tvLiveFollow=true;
+    let tvBars=[{time:1800000000,open:100,high:100,low:100,close:100,volume:0}],tvDisplayBars=[...tvBars];
+    let candleUpdates=[],sdRuns=0,timers=[];
+    const tvCandles={update:r=>candleUpdates.push(r)},tvVolume={update(){}},tvStudies={vwap:false,ema7:false,ema9:false,ema21:false,ema200:false,bb:false};
+    const document={getElementById:()=>null};
+    function setTimeout(fn){timers.push(fn);return timers.length;}
+    function clearTimeout(){}
+    function tradingChartVisible(){return true;}
+    function isChartWindowOpen(){return false;}
+    function scheduleFlowCandleLabels(){}
+    function refreshSupplyDemandZones(){sdRuns++;}
+    function scrollTradingChartToLatest(){}
+    function reconcileFinalizedTradingCandles(){}`);
+  const t0=1800000000*1000;
+  for(let i=0;i<200;i++)ctx.updateTradingChartTick(100+i*.01,t0+i*400); // 80 s of ticks: crosses into a new candle
+  assert.equal(vm.runInContext('candleUpdates.length+sdRuns',ctx),0,'nothing heavy runs per tick');
+  assert.equal(vm.runInContext('timers.length',ctx),1,'one flush is scheduled for the whole burst');
+  vm.runInContext('timers[0]()',ctx);
+  assert.equal(vm.runInContext('sdRuns',ctx),1);
+  const updates=vm.runInContext('candleUpdates',ctx);
+  assert.equal(updates.length,2,'the finished candle and the new one are each drawn once');
+  assert.equal(updates[0].close,vm.runInContext('tvBars[0].close',ctx));
+  assert.equal(updates[1].close,vm.runInContext('tvBars.at(-1).close',ctx));
+});
+test('popup flow sync sends only changed rows and the popup rebuilds the same state (4d.2)',()=>{
+  const ctx=context(['chartFlowOrderSig','candleTotalsSig','diffKeyedRows','rememberChartWindowFlow','chartWindowFlowMessage',
+    'candleContractTotalsEntry','applyKeyedDelta','chartFlowOrderEntry','setSyncedChartFlowOrders','receiveCandleContractTotals'],`
+    const CHART_WINDOW_FULL_RESYNC_MS=60000;
+    let chartWindowSent=null,chartWindowFlowOrderMap=new Map(),chartFlowOrders=[],tvCandleContractTotals=new Map();
+    let chartFlowMinPremium=200000,liveWallLevels={callGex:570};
+    function normalizeChartFlowOrder(o){return o&&o.prem>0?{chartFlowId:o.chartFlowId,ts:o.ts,prem:o.prem,size:o.size}:null;}
+    function popupApply(m){
+      if(m.delta)applyKeyedDelta(tvCandleContractTotals,m.candleContractTotals,candleContractTotalsEntry,Number);
+      else receiveCandleContractTotals(m.candleContractTotals);
+      setSyncedChartFlowOrders(m.largeOrders,!!m.delta);
+    }`);
+  const order=(id,ts,prem,liveBid=1)=>({chartFlowId:id,ts,prem,size:10,price:2,printCount:1,orderType:'SWEEP',liveBid,liveAsk:liveBid+.1,capturedAt:Date.now()});
+  const totals=(time,prints)=>({time,callContracts:prints,putContracts:1,callPremium:5,putPremium:6,prints});
+  const state0={largeOrders:[order('B',2000,300000),order('A',1000,250000)],candleContractTotals:[totals(60,1),totals(120,2)]};
+  ctx.popupApply(ctx.chartWindowFlowMessage(state0));
+  const state1={largeOrders:[order('C',3000,400000),order('A',1000,260000)],candleContractTotals:[totals(60,1),totals(120,3)]};
+  const delta=ctx.chartWindowFlowMessage(state1);
+  assert.equal(delta.delta,true);
+  assert.deepEqual([...delta.largeOrders.upserts.map(o=>o.chartFlowId)],['C','A']);
+  assert.deepEqual([...delta.largeOrders.removed],['B']);
+  assert.deepEqual([...delta.candleContractTotals.upserts.map(r=>r.time)],[120]);
+  assert.equal(delta.flowForce,undefined,'Flow Force is no longer synced');
+  ctx.popupApply(delta);
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('chartFlowOrders',ctx))),[{chartFlowId:'C',ts:3000,prem:400000,size:10},{chartFlowId:'A',ts:1000,prem:260000,size:10}]);
+  assert.equal(vm.runInContext('tvCandleContractTotals.get(120).prints',ctx),3);
+  assert.equal(vm.runInContext('tvCandleContractTotals.size',ctx),2);
+  // A quote-only change (the popup never draws it) must not trigger a resend.
+  const state2={...state1,largeOrders:state1.largeOrders.map(o=>({...o,liveBid:9,capturedAt:o.capturedAt+5}))};
+  assert.equal(ctx.chartWindowFlowMessage(state2),null);
+  // Wall levels still propagate on their own.
+  vm.runInContext('liveWallLevels={callGex:571}',ctx);
+  assert.equal(ctx.chartWindowFlowMessage(state2).liveWallLevels.callGex,571);
+});
+test('snapshot prints are skipped while the live stream covers the strike, and old duplicates are dropped',()=>{
+  const ctx=context(['tapeTsMs','optionStreamCoversStrike','dropSnapshotDuplicates'],`
+    const OPTION_STREAM_STALE_MS=15000;
+    let serverEvents={readyState:1},lastOptionTradeTs=Date.now(),wsRangeDollars=10,spyPrice=560;`);
+  assert.equal(ctx.optionStreamCoversStrike(565),true);
+  assert.equal(ctx.optionStreamCoversStrike(575),false,'outside the streamed range');
+  vm.runInContext('lastOptionTradeTs=Date.now()-20000',ctx);
+  assert.equal(ctx.optionStreamCoversStrike(565),false,'stream silent: snapshot is the fallback');
+  vm.runInContext('lastOptionTradeTs=Date.now();serverEvents.readyState=0',ctx);
+  assert.equal(ctx.optionStreamCoversStrike(565),false,'stream reconnecting');
+  vm.runInContext('serverEvents.readyState=1;wsRangeDollars=0',ctx);
+  assert.equal(ctx.optionStreamCoversStrike(700),true,'range 0 streams every strike');
+  const sym='O:SPY261130C00565000',t=1800000000000;
+  const kept=ctx.dropSnapshotDuplicates([
+    {sym,price:2,size:10,ts:t,source:'ws'},
+    {sym,price:2,size:10,ts:t+1500,source:'snapshot'},  // copy of the WS print
+    {sym,price:2,size:10,ts:t+60000,source:'snapshot'}, // a later trade only the snapshot saw
+    {sym,price:3,size:10,ts:t,source:'snapshot'}]);
+  assert.deepEqual([...kept.map(p=>`${p.source}@${p.ts-t}:${p.price}`)],['ws@0:2','snapshot@60000:2','snapshot@0:3']);
+});
+test('trades are classified against the NBBO the server attached when it is newer than the local quotes',()=>{
+  const ctx=context(['tapeTsMs','normalizeOptionWsTs','tradeAttachedQuote','classifyOrderPressure'],`
+    const CANCELED_OPTION_CONDITIONS=new Set(),LATE_OPTION_CONDITIONS=new Set(),MULTILEG_OPTION_CONDITIONS=new Set();
+    const optionQuoteMap=new Map([['S',[{bid:1.00,ask:1.10,ts:1800000000000}]]]);`);
+  const t=1800000000100;
+  // Local history still has the old 1.00 x 1.10 quote: a 1.30 print looked like an ASK BUY of a stale book.
+  const msg={bp:1.30,ap:1.40,qt:1800000000050};
+  const attached=ctx.tradeAttachedQuote(msg,t);
+  assert.equal(ctx.classifyOrderPressure('S','call',1.30,t,[],attached).execution,'BID SELL');
+  assert.equal(ctx.classifyOrderPressure('S','call',1.30,t,[],null).execution,'ASK BUY');
+  assert.equal(ctx.tradeAttachedQuote({bp:1,ap:1.1,qt:t+5},t),null,'a quote after the trade is not the prevailing one');
+  assert.equal(ctx.tradeAttachedQuote({},t),null);
+});
+test('tape redraws wait at least twice as long as the previous redraw took',()=>{
+  const ctx=context(['tapeRenderDelay'],'const TAPE_RENDER_MIN_MS=100,TAPE_RENDER_MAX_MS=1000;let tapeRenderCostMs=0;');
+  assert.equal(ctx.tapeRenderDelay(),100);
+  vm.runInContext('tapeRenderCostMs=130',ctx);assert.equal(ctx.tapeRenderDelay(),260);
+  vm.runInContext('tapeRenderCostMs=900',ctx);assert.equal(ctx.tapeRenderDelay(),1000);
+  vm.runInContext('tapeRenderCostMs=130',ctx);assert.equal(ctx.tapeRenderDelay(500),500);
 });

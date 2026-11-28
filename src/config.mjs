@@ -94,7 +94,8 @@ export function loadConfig(env = process.env) {
     maxOptionChainResults: integer(env, "MAX_OPTION_CHAIN_RESULTS", 5000, 250, 25000),
     maxStrikeRange: integer(env, "MAX_STRIKE_RANGE", 200, 1, 1000),
     maxSseQueue: integer(env, "MAX_SSE_QUEUE", 200, 10, 5000),
-    sseReplaySize: integer(env, "SSE_REPLAY_SIZE", 1000, 10, 10000),
+    // Option trades kept for Last-Event-ID replay (only option_trade events are stored).
+    sseReplaySize: integer(env, "SSE_REPLAY_SIZE", 5000, 10, 20000),
     sseHeartbeatMs: integer(env, "SSE_HEARTBEAT_MS", 20000, 5000, 55000),
     sseMaxConnectionMs: integer(env, "SSE_MAX_CONNECTION_MS", 900000, 60000, 3600000)
   });
