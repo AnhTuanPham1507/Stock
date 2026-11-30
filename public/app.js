@@ -355,12 +355,10 @@ function addPressurePrint(raw,{broadcast=false,persist=true}={}){
   pressurePrints.unshift(p);
   // Giờ cao điểm lệnh cũ nhất hết hạn gần như mỗi lệnh mới; gọi prunePressurePrints() (lọc + sắp xếp + dựng lại Set
   // toàn bộ danh sách) ở đây làm mỗi lệnh tốn ~4 ms và treo dashboard. Chỉ cắt các lệnh hết hạn ở cuối danh sách;
-  // lần dọn đầy đủ vẫn chạy trong persistPressurePrints (tối đa 1,5 s một lần) và khi vượt PRESSURE_MEMORY_MAX.
-  if(pressurePrints.length>PRESSURE_MEMORY_MAX) prunePressurePrints();
-  else{
-    const cutoff=Date.now()-PRESSURE_RETENTION_MS;
-    while(pressurePrints.length&&fTS(pressurePrints[pressurePrints.length-1].ts)<cutoff)pressurePrintIds.delete(pressurePrints.pop().id);
-  }
+  // lần dọn đầy đủ vẫn chạy trong persistPressurePrints (tối đa 1,5 s một lần). Khi đã chạm PRESSURE_MEMORY_MAX thì mỗi lệnh
+  // mới đều vượt trần, nên cũng chỉ bỏ bớt lệnh cũ nhất ở cuối thay vì dọn toàn bộ.
+  const cutoff=Date.now()-PRESSURE_RETENTION_MS;
+  while(pressurePrints.length&&(pressurePrints.length>PRESSURE_MEMORY_MAX||fTS(pressurePrints[pressurePrints.length-1].ts)<cutoff))pressurePrintIds.delete(pressurePrints.pop().id);
   if(persist) schedulePressurePersist();
   if(broadcast && pressureChannel){
     try { pressureChannel.postMessage({type:"print",source:pressureInstanceId,record:p}); } catch(_){}

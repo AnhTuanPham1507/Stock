@@ -296,6 +296,19 @@ test('pressure prints drop expired entries from the tail without a full prune on
   assert.equal(ctx.addPressurePrint(rec('new',now),{persist:false}),false,'duplicate rejected');
 });
 
+test('pressure prints at the memory cap drop the oldest print instead of a full prune',()=>{
+  const ctx=context(['normalizePressureRecord','prunePressurePrints','addPressurePrint'],`
+    const PRESSURE_RETENTION_MS=3600000,PRESSURE_MEMORY_MAX=3;let pressurePrints=[],pressurePrintIds=new Set(),pressureChannel=null,prunes=0;
+    function tapeTsMs(v){return Number(v);}const fTS=ts=>tapeTsMs(ts);function getSelectedExpiry(){return '2026-11-30';}function isValidExpiry(){return true;}
+    function schedulePressurePersist(){}`);
+  vm.runInContext('const fullPrune=prunePressurePrints;prunePressurePrints=function(){prunes++;return fullPrune();};',ctx);
+  const now=Date.now(),rec=(id,ts)=>({id,ts,expiration:'2026-11-30',side:'put',strike:700,price:1,size:1,prem:100});
+  for(let i=0;i<6;i++)ctx.addPressurePrint(rec('p'+i,now-60000+i*1000),{persist:false});
+  assert.equal(vm.runInContext('pressurePrints.map(p=>p.id).join()',ctx),'p5,p4,p3');
+  assert.equal(vm.runInContext('pressurePrintIds.size',ctx),3);
+  assert.equal(vm.runInContext('prunes',ctx),0);
+});
+
 test('dealer hedge history round-trips through the compact storage format',()=>{
   const ctx=context(['osHedgePack','osHedgeUnpack'],'');
   const map=new Map([['2026-11-30|1000|700',{t:1000,expiry:'2026-11-30',k:700,buy:123.456,sell:0,valid:3,excluded:1}],['2026-11-30|2000|701',{t:2000,expiry:'2026-11-30',k:701,buy:0,sell:50,valid:1,excluded:0}]]);
