@@ -173,6 +173,7 @@ let GEX_RATIO_BUCKET_MS = (()=>{
   }catch(_){ return GEX_RATIO_DEFAULT_BUCKET_MS; }
 })();
 const GEX_RATIO_MAX_POINTS = 240;
+const GEX_RATIO_VIEW_POINTS = 120; // số cột hiện trên biểu đồ (2 giờ ở khung 1 phút)
 let strikeChartSignature = "", strikeChartNeedsPaint = false;
 let tvChart=null,tvVolumeChart=null,tvCandles=null,tvVolume=null,tvFlowVolume=null,tvVwap=null,tvEma7=null,tvEma9=null,tvEma21=null,tvEma200=null,tvBbUpper=null,tvBbMiddle=null,tvBbLower=null;
 let tvBars=[],tvDisplayBars=[],tvTimeframe=1,tvLoadedTf=null,tvLoading=false,tvResizeObserver=null,tvPriceLines=[];
@@ -1552,7 +1553,7 @@ function updateGexRatioHistogram(totalCallGEX,totalPutGEX,fallbackCallGamma=0,fa
   // Histogram direction follows SPY price movement inside each time bucket:
   // green above zero = SPY moved up; red below zero = SPY moved down.
   // Bar magnitude keeps the GEX-ratio strength, while the CURRENT GEX RATIO stat preserves its original call-vs-put sign.
-  const marketRows=gexRatioHistory.map((p,i)=>{
+  const allMarketRows=gexRatioHistory.map((p,i)=>{
     const open=Number.isFinite(+p.spotOpen)?+p.spotOpen:(i>0&&Number.isFinite(+gexRatioHistory[i-1]?.spotLast)?+gexRatioHistory[i-1].spotLast:null);
     const close=Number.isFinite(+p.spotLast)?+p.spotLast:open;
     let dir=0;
@@ -1560,14 +1561,18 @@ function updateGexRatioHistogram(totalCallGEX,totalPutGEX,fallbackCallGamma=0,fa
     else if(i>0) dir=p.r>gexRatioHistory[i-1].r?1:p.r<gexRatioHistory[i-1].r?-1:0;
     return {...p,marketDir:dir,plot:Math.abs(p.r)*(dir<0?-1:1)};
   });
-  const bands=rollingGexRatioBands(marketRows.map(p=>({r:p.plot})),20,2);
+  // Vẫn lưu tới GEX_RATIO_MAX_POINTS điểm và tính dải Bollinger trên toàn bộ, nhưng chỉ vẽ GEX_RATIO_VIEW_POINTS điểm
+  // gần nhất để mỗi cột đủ rộng, dễ nhìn.
+  const allBands=rollingGexRatioBands(allMarketRows.map(p=>({r:p.plot})),20,2);
+  const marketRows=allMarketRows.slice(-GEX_RATIO_VIEW_POINTS);
+  const bands={upper:allBands.upper.slice(-GEX_RATIO_VIEW_POINTS),mid:allBands.mid.slice(-GEX_RATIO_VIEW_POINTS),lower:allBands.lower.slice(-GEX_RATIO_VIEW_POINTS)};
   const fmtTime=t=>new Date(t).toLocaleTimeString("en-US",{timeZone:"America/New_York",hour:"numeric",minute:"2-digit",hour12:false});
   const labels=marketRows.map(row=>fmtTime(row.t));
   const vals=marketRows.map(row=>row.plot);
   const colors=marketRows.map(row=>row.marketDir<0?"rgba(248,113,113,.88)":"rgba(52,211,153,.88)");
   const zeroLine={id:"gexRatioZero",afterDraw(chart){const y=chart.scales?.y?.getPixelForValue(0);const a=chart.chartArea;if(!a||!Number.isFinite(y))return;const c=chart.ctx;c.save();c.strokeStyle="rgba(226,232,240,.48)";c.lineWidth=1;c.setLineDash([4,4]);c.beginPath();c.moveTo(a.left,y);c.lineTo(a.right,y);c.stroke();c.restore();}};
   const data={labels,datasets:[
-    {type:"bar",label:"GEX / SPY Move",data:vals,backgroundColor:colors,borderColor:colors,borderWidth:0,minBarLength:3,barPercentage:.75,categoryPercentage:.9,order:2},
+    {type:"bar",label:"GEX / SPY Move",data:vals,backgroundColor:colors,borderColor:colors,borderWidth:0,minBarLength:3,barPercentage:.9,categoryPercentage:.95,order:2},
     {type:"line",label:"BB Upper",data:bands.upper,borderColor:"rgba(41,98,255,.9)",backgroundColor:"transparent",borderWidth:1,pointRadius:0,pointHoverRadius:3,tension:0,borderJoinStyle:"round",spanGaps:true,order:0,fill:false},
     {type:"line",label:"BB Mid",data:bands.mid,borderColor:"#fbbf24",backgroundColor:"transparent",borderWidth:1.2,borderDash:[4,3],pointRadius:0,pointHoverRadius:3,tension:0,spanGaps:true,order:0,fill:false},
     {type:"line",label:"BB Lower",data:bands.lower,borderColor:"rgba(41,98,255,.9)",backgroundColor:"rgba(41,98,255,.08)",borderWidth:1,pointRadius:0,pointHoverRadius:3,tension:0,borderJoinStyle:"round",spanGaps:true,order:0,fill:1}
