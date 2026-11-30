@@ -1567,7 +1567,7 @@ function updateGexRatioHistogram(totalCallGEX,totalPutGEX,fallbackCallGamma=0,fa
   const colors=marketRows.map(row=>row.marketDir<0?"rgba(248,113,113,.88)":"rgba(52,211,153,.88)");
   const zeroLine={id:"gexRatioZero",afterDraw(chart){const y=chart.scales?.y?.getPixelForValue(0);const a=chart.chartArea;if(!a||!Number.isFinite(y))return;const c=chart.ctx;c.save();c.strokeStyle="rgba(226,232,240,.48)";c.lineWidth=1;c.setLineDash([4,4]);c.beginPath();c.moveTo(a.left,y);c.lineTo(a.right,y);c.stroke();c.restore();}};
   const data={labels,datasets:[
-    {type:"bar",label:"GEX / SPY Move",data:vals,backgroundColor:colors,borderColor:colors,borderWidth:0,minBarLength:3,barPercentage:.45,categoryPercentage:.8,order:2},
+    {type:"bar",label:"GEX / SPY Move",data:vals,backgroundColor:colors,borderColor:colors,borderWidth:0,minBarLength:3,barPercentage:.75,categoryPercentage:.9,order:2},
     {type:"line",label:"BB Upper",data:bands.upper,borderColor:"rgba(41,98,255,.9)",backgroundColor:"transparent",borderWidth:1,pointRadius:0,pointHoverRadius:3,tension:0,borderJoinStyle:"round",spanGaps:true,order:0,fill:false},
     {type:"line",label:"BB Mid",data:bands.mid,borderColor:"#fbbf24",backgroundColor:"transparent",borderWidth:1.2,borderDash:[4,3],pointRadius:0,pointHoverRadius:3,tension:0,spanGaps:true,order:0,fill:false},
     {type:"line",label:"BB Lower",data:bands.lower,borderColor:"rgba(41,98,255,.9)",backgroundColor:"rgba(41,98,255,.08)",borderWidth:1,pointRadius:0,pointHoverRadius:3,tension:0,borderJoinStyle:"round",spanGaps:true,order:0,fill:1}
@@ -1577,20 +1577,20 @@ function updateGexRatioHistogram(totalCallGEX,totalPutGEX,fallbackCallGamma=0,fa
   // Only label a tick when the bar's direction (green/red) actually flips from the
   // previous bar — i.e. a new SPY-up/SPY-down run just started — instead of printing
   // a timestamp at every regularly-spaced tick regardless of what's happening.
-  const xTickLabel=(value,index)=>{
-    const row=marketRows[index];
-    if(!row) return "";
-    if(index===0) return labels[index];
-    const prevRow=marketRows[index-1];
-    if(prevRow && row.marketDir!==0 && row.marketDir!==prevRow.marketDir) return labels[index];
-    return "";
-  };
-  const options={responsive:true,maintainAspectRatio:false,animation:false,interaction:{mode:"index",intersect:false},plugins:{legend:{display:true,labels:{color:"#c8d7e5",boxWidth:12,font:{family:"Courier New",size:10}}},tooltip:{callbacks:{label:c=>{
+  // Tối đa ~12 nhãn trên trục (giãn đều theo số điểm) để chữ không đè lên nhau khi màu đổi liên tục.
+  const minLabelGap=Math.max(1,Math.ceil(marketRows.length/12)),shownTicks=new Set();
+  for(let i=0,lastShown=-Infinity;i<marketRows.length;i++){
+    const flip=i>0&&marketRows[i].marketDir!==0&&marketRows[i].marketDir!==marketRows[i-1].marketDir;
+    const isLast=i===marketRows.length-1;
+    if(i===0||(isLast&&i-lastShown>=Math.ceil(minLabelGap*.7))||(flip&&i-lastShown>=minLabelGap)||i-lastShown>=minLabelGap*2){shownTicks.add(i);lastShown=i;}
+  }
+  const xTickLabel=(value,index)=>shownTicks.has(index)?labels[index]:"";
+  const options={responsive:true,maintainAspectRatio:false,animation:false,interaction:{mode:"index",intersect:false},plugins:{legend:{display:true,labels:{color:"#c8d7e5",boxWidth:14,font:{family:"Courier New",size:12}}},tooltip:{callbacks:{label:c=>{
       if(c.dataset.type!=="bar") return `${c.dataset.label}: ${Number(c.raw).toFixed(1)}%`;
       const row=marketRows[c.dataIndex]||{};
       const dir=row.marketDir>0?"SPY UP":row.marketDir<0?"SPY DOWN":"SPY FLAT";
       return [`${dir} · bar ${Number(c.raw).toFixed(1)}%`,`Raw GEX ratio: ${Number(row.r||0)>=0?"+":""}${Number(row.r||0).toFixed(1)}%`];
-    }}}},scales:{x:{grid:{display:false},ticks:{color:"#8ea4b8",font:{family:"Courier New",size:9},autoSkip:false,maxRotation:0,callback:xTickLabel}},y:{min:-axis,max:axis,grid:{color:"rgba(26,40,64,.72)"},ticks:{color:"#9fb4c8",font:{family:"Courier New",size:9},callback:v=>`${v}%`},title:{display:true,text:"Signed GEX Ratio (%)",color:"#9fb4c8",font:{family:"Courier New",size:10}}}}};
+    }}}},scales:{x:{grid:{display:false},ticks:{color:"#8ea4b8",font:{family:"Courier New",size:11},autoSkip:false,maxRotation:0,callback:xTickLabel}},y:{min:-axis,max:axis,grid:{color:"rgba(26,40,64,.72)"},ticks:{color:"#9fb4c8",font:{family:"Courier New",size:11},callback:v=>`${v}%`},title:{display:true,text:"Signed GEX Ratio (%)",color:"#9fb4c8",font:{family:"Courier New",size:11}}}}};
   if(chartGexRatio){
     try{
       chartGexRatio.data=data;
