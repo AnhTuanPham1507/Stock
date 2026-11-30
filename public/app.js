@@ -2410,13 +2410,20 @@ function renderPressureTape(force=false){
   }
 }
 
+// reconstructTape duyệt toàn bộ flow tape (tới 40.000 lệnh, ~20 ms). Giờ cao điểm có lệnh mới gần như liên tục nên trước
+// đây mỗi lần chart / Flow Marks / flow tape hỏi đều dựng lại, chiếm phần lớn CPU khi chart nằm trong iframe.
+// Dựng lại tối đa 1 lần mỗi TAPE_GROUP_MIN_MS; lần bị bỏ qua sẽ hẹn vẽ lại để lệnh mới nhất không bị trễ quá 250 ms.
+const TAPE_GROUP_MIN_MS=250;
+let tapeGroupedRetryTimer=null;
 function getGroupedTapeOrders(){
-  // Streaming renders are already debounced. Rebuild as soon as a new print
-  // arrives so a qualifying order does not wait on the older 750 ms cache.
   if(tapeGroupedDirty){
-    tapeGroupedCache=reconstructTape(tapePrints);
-    tapeGroupedCacheAt=Date.now();
-    tapeGroupedDirty=false;
+    if(!tapeGroupedCacheAt||Date.now()-tapeGroupedCacheAt>=TAPE_GROUP_MIN_MS){
+      tapeGroupedCache=reconstructTape(tapePrints);
+      tapeGroupedCacheAt=Date.now();
+      tapeGroupedDirty=false;
+    }else if(!tapeGroupedRetryTimer){
+      tapeGroupedRetryTimer=setTimeout(()=>{tapeGroupedRetryTimer=null;scheduleFlowCandleLabels();scheduleTapeRender();},TAPE_GROUP_MIN_MS);
+    }
   }
   return tapeGroupedCache;
 }

@@ -319,3 +319,23 @@ test('dealer hedge history round-trips through the compact storage format',()=>{
   assert.equal(a.buy,123.5);assert.equal(a.valid,3);assert.equal(a.excluded,1);assert.equal(a.k,700);assert.equal(a.expiry,'2026-11-30');
   assert.equal(vm.runInContext('osHedgeUnpack([1,2]).size',ctx),0,'old v9 array format is ignored');
 });
+
+test('grouped tape is rebuilt at most once per TAPE_GROUP_MIN_MS and a skipped rebuild schedules a redraw',()=>{
+  const ctx=context(['getGroupedTapeOrders'],`
+    const TAPE_GROUP_MIN_MS=250;let tapeGroupedRetryTimer=null,tapeGroupedDirty=true,tapeGroupedCacheAt=0,tapeGroupedCache=[],tapePrints=[1],builds=0,redraws=0,timers=[];
+    function reconstructTape(p){builds++;return ['g'+p.length];}
+    function setTimeout(fn){timers.push(fn);return timers.length;}
+    function scheduleFlowCandleLabels(){redraws++;}function scheduleTapeRender(){}`);
+  assert.equal(vm.runInContext('getGroupedTapeOrders()[0]',ctx),'g1');
+  vm.runInContext('tapePrints=[1,2];tapeGroupedDirty=true;',ctx);
+  assert.equal(vm.runInContext('getGroupedTapeOrders()[0]',ctx),'g1','inside the window the cache is reused');
+  vm.runInContext('getGroupedTapeOrders();',ctx);
+  assert.equal(vm.runInContext('builds',ctx),1);
+  assert.equal(vm.runInContext('timers.length',ctx),1,'one retry scheduled');
+  vm.runInContext('timers[0]();tapeGroupedCacheAt=Date.now()-300;',ctx);
+  assert.equal(vm.runInContext('redraws',ctx),1);
+  assert.equal(vm.runInContext('getGroupedTapeOrders()[0]',ctx),'g2','rebuilt after the window');
+  vm.runInContext('tapeGroupedDirty=true;tapeGroupedCacheAt=0;',ctx);
+  vm.runInContext('getGroupedTapeOrders();',ctx);
+  assert.equal(vm.runInContext('builds',ctx),3,'cache reset forces an immediate rebuild');
+});
