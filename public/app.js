@@ -218,7 +218,7 @@ let isFirstLoad = true;
 const PRESSURE_FILTER_LEVELS = new Set([0,75000,100000,150000,200000,300000,400000,500000]);
 let pressureMinPremium = +(localStorage.getItem("spy_pressure_min_premium") ?? 100000);
 if(!PRESSURE_FILTER_LEVELS.has(pressureMinPremium)) pressureMinPremium = 100000;
-const PRESSURE_WINDOW_MS = 30 * 60 * 1000;
+const PRESSURE_WINDOW_MS = 60 * 60 * 1000; // giống bản HTML của khách (lưu giữ PRESSURE_RETENTION_MS = 65 phút)
 const PRESSURE_RETENTION_MS = 65 * 60 * 1000;
 const PRESSURE_MEMORY_MAX = 20000;
 const PRESSURE_STORE_MAX = 2500;
@@ -2387,7 +2387,7 @@ function renderPressureTape(force=false){
     : `<span style="color:#fbbf24">● QUOTES REQUIRED FOR DIRECTION</span>`;
 
   summary.innerHTML = `
-    <span style="color:#7a8ba8">30M · ${pressureFilterLabel()} · ${rows.length} PRINT${rows.length===1?"":"S"}</span>
+    <span style="color:#7a8ba8">60M · ${pressureFilterLabel()} · ${rows.length} PRINT${rows.length===1?"":"S"}</span>
     <span style="color:#34d399;font-weight:700">BULL ${fD(bullPremium)}</span>
     <span style="color:#f87171;font-weight:700">BEAR ${fD(bearPremium)}</span>
     <span style="color:${biasColor};font-weight:800">${bias}${total?` · ${Math.abs(net*100).toFixed(0)}% NET`:""}</span>
@@ -2405,7 +2405,7 @@ function renderPressureTape(force=false){
     const more=document.createElement("div");
     more.className="fempty";
     more.style.padding="12px";
-    more.textContent=`Showing newest ${PRESSURE_RENDER_MAX} of ${rows.length} matching prints. All matching prints remain included in the 30-minute pressure totals.`;
+    more.textContent=`Showing newest ${PRESSURE_RENDER_MAX} of ${rows.length} matching prints. All matching prints remain included in the 60-minute pressure totals.`;
     body.appendChild(more);
   }
 }
