@@ -353,7 +353,14 @@ function addPressurePrint(raw,{broadcast=false,persist=true}={}){
   if(!p || p.expiration!==getSelectedExpiry() || pressurePrintIds.has(p.id)) return false;
   pressurePrintIds.add(p.id);
   pressurePrints.unshift(p);
-  if(pressurePrints.length>PRESSURE_MEMORY_MAX || fTS(pressurePrints.at(-1)?.ts)<Date.now()-PRESSURE_RETENTION_MS) prunePressurePrints();
+  // Giờ cao điểm lệnh cũ nhất hết hạn gần như mỗi lệnh mới; gọi prunePressurePrints() (lọc + sắp xếp + dựng lại Set
+  // toàn bộ danh sách) ở đây làm mỗi lệnh tốn ~4 ms và treo dashboard. Chỉ cắt các lệnh hết hạn ở cuối danh sách;
+  // lần dọn đầy đủ vẫn chạy trong persistPressurePrints (tối đa 1,5 s một lần) và khi vượt PRESSURE_MEMORY_MAX.
+  if(pressurePrints.length>PRESSURE_MEMORY_MAX) prunePressurePrints();
+  else{
+    const cutoff=Date.now()-PRESSURE_RETENTION_MS;
+    while(pressurePrints.length&&fTS(pressurePrints[pressurePrints.length-1].ts)<cutoff)pressurePrintIds.delete(pressurePrints.pop().id);
+  }
   if(persist) schedulePressurePersist();
   if(broadcast && pressureChannel){
     try { pressureChannel.postMessage({type:"print",source:pressureInstanceId,record:p}); } catch(_){}
@@ -5788,11 +5795,21 @@ document.addEventListener("DOMContentLoaded",()=>{
 
 // OPTIONS SWIFT · ESTIMATED DEALER HEDGE (tab premium)
 // V9: independent second/strike buckets, not limited by raw tape count.
-const OS_HEDGE_KEY=dataKey("optionsSwift.hedge.v9");
+// v10: lưu gọn [t, strike, buy, sell, valid, excluded] theo expiry (~1/4 dung lượng v9). localStorage chỉ có ~5 MB dùng chung
+// với flow tape / pressure; bản v9 (~1,7 MB sau 1 giờ) làm đầy bộ nhớ và mọi lần lưu đều thất bại.
+const OS_HEDGE_KEY=dataKey("optionsSwift.hedge.v10");
+try{localStorage.removeItem(dataKey("optionsSwift.hedge.v9"));}catch(_){}
 let osHedgeLive=new Map(),osHedgeStorage="not saved yet",osHedgeDirty=false;
 function osHedgeSnapshot(map){const cutoff=Date.now()-3600000;for(const [k,b] of map)if(b.t<cutoff)map.delete(k);return [...map];}
-try{const saved=JSON.parse(localStorage.getItem(OS_HEDGE_KEY)||"[]");if(Array.isArray(saved))osHedgeLive=new Map(saved);osHedgeSnapshot(osHedgeLive);osHedgeStorage="local history ready";}catch(e){osHedgeStorage="storage unavailable";}
-function osHedgeSave(){if(!osHedgeDirty||CHART_WINDOW_MODE)return;try{localStorage.setItem(OS_HEDGE_KEY,JSON.stringify(osHedgeSnapshot(osHedgeLive)));osHedgeDirty=false;osHedgeStorage="saved locally";}catch(e){osHedgeStorage="SAVE FAILED (storage quota/access)";}}
+function osHedgePack(map){
+ const out={};for(const b of map.values())(out[b.expiry]||(out[b.expiry]=[])).push([b.t,b.k,Math.round(b.buy*10)/10,Math.round(b.sell*10)/10,b.valid,b.excluded]);return out;
+}
+function osHedgeUnpack(saved){const map=new Map();if(!saved||typeof saved!=="object"||Array.isArray(saved))return map;
+ for(const [expiry,rows] of Object.entries(saved)){if(!Array.isArray(rows))continue;for(const r of rows){if(!Array.isArray(r))continue;const [t,k,buy,sell,valid,excluded]=r.map(Number);if(!Number.isFinite(t)||!Number.isFinite(k))continue;map.set(expiry+'|'+t+'|'+k,{t,expiry,k,buy:buy||0,sell:sell||0,valid:valid||0,excluded:excluded||0});}}
+ return map;
+}
+try{osHedgeLive=osHedgeUnpack(JSON.parse(localStorage.getItem(OS_HEDGE_KEY)||"{}"));osHedgeSnapshot(osHedgeLive);osHedgeStorage="local history ready";}catch(e){osHedgeStorage="storage unavailable";}
+function osHedgeSave(){if(!osHedgeDirty||CHART_WINDOW_MODE)return;try{osHedgeSnapshot(osHedgeLive);localStorage.setItem(OS_HEDGE_KEY,JSON.stringify(osHedgePack(osHedgeLive)));osHedgeDirty=false;osHedgeStorage="saved locally";}catch(e){osHedgeStorage="SAVE FAILED (storage quota/access)";}}
 setInterval(osHedgeSave,5000);window.addEventListener("pagehide",osHedgeSave);
 function osHedgeRecord(p){
  if(!p||p.source!=='ws')return;

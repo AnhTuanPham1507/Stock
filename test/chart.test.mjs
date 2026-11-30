@@ -278,3 +278,31 @@ test('15m ORB uses 09:30-09:45 New York candles and locks only when all 15 minut
   const partial=ctx.swiftORBLevels([...bars.slice(0,8),bars.at(-1)]);
   assert.equal(partial.complete,false);
 });
+
+test('pressure prints drop expired entries from the tail without a full prune on every new print',()=>{
+  const ctx=context(['normalizePressureRecord','prunePressurePrints','addPressurePrint'],`
+    const PRESSURE_RETENTION_MS=60000,PRESSURE_MEMORY_MAX=20000;let pressurePrints=[],pressurePrintIds=new Set(),pressureChannel=null,prunes=0;
+    function tapeTsMs(v){return Number(v);}const fTS=ts=>tapeTsMs(ts);function getSelectedExpiry(){return '2026-11-30';}function isValidExpiry(){return true;}
+    function schedulePressurePersist(){}`);
+  vm.runInContext('const fullPrune=prunePressurePrints;prunePressurePrints=function(){prunes++;return fullPrune();};',ctx);
+  const now=Date.now(),rec=(id,ts)=>({id,ts,expiration:'2026-11-30',side:'call',strike:700,price:1,size:1,prem:100});
+  ctx.addPressurePrint(rec('old1',now-90000),{persist:false});
+  ctx.addPressurePrint(rec('old2',now-70000),{persist:false});
+  ctx.addPressurePrint(rec('fresh',now-1000),{persist:false});
+  ctx.addPressurePrint(rec('new',now),{persist:false});
+  assert.equal(vm.runInContext('pressurePrints.map(p=>p.id).join()',ctx),'new,fresh');
+  assert.equal(vm.runInContext('pressurePrintIds.has("old1")||pressurePrintIds.has("old2")',ctx),false);
+  assert.equal(vm.runInContext('prunes',ctx),0,'no full prune per print');
+  assert.equal(ctx.addPressurePrint(rec('new',now),{persist:false}),false,'duplicate rejected');
+});
+
+test('dealer hedge history round-trips through the compact storage format',()=>{
+  const ctx=context(['osHedgePack','osHedgeUnpack'],'');
+  const map=new Map([['2026-11-30|1000|700',{t:1000,expiry:'2026-11-30',k:700,buy:123.456,sell:0,valid:3,excluded:1}],['2026-11-30|2000|701',{t:2000,expiry:'2026-11-30',k:701,buy:0,sell:50,valid:1,excluded:0}]]);
+  ctx.map=map;
+  const back=vm.runInContext('osHedgeUnpack(JSON.parse(JSON.stringify(osHedgePack(map))))',ctx);
+  assert.equal(back.size,2);
+  const a=back.get('2026-11-30|1000|700');
+  assert.equal(a.buy,123.5);assert.equal(a.valid,3);assert.equal(a.excluded,1);assert.equal(a.k,700);assert.equal(a.expiry,'2026-11-30');
+  assert.equal(vm.runInContext('osHedgeUnpack([1,2]).size',ctx),0,'old v9 array format is ignored');
+});
