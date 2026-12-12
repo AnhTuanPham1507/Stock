@@ -158,6 +158,38 @@ body{background:var(--bg);color:var(--bright);font-family:'Inter',system-ui,sans
 .premium-popout-bar{display:flex;justify-content:flex-end;margin-bottom:8px}
 body.premium-window-mode .tab-switch-btn{display:none}
 body.premium-window-mode .premium-popout-bar{display:none}
+/* ── Tab premium vừa 1 màn hình (máy tính): 3 cột, trang không cuộn, danh sách dài tự cuộn trong khung ──
+   Cột 1: Premium $ + Call/Put · Cột 2: GEX Ratio (cao hết cột) · Cột 3: Dealer Hedge (trên) + Whale Blocks (dưới).
+   Màn nhỏ hơn 1200×680 giữ bố cục xếp dọc cũ. */
+@media (min-width:1200px) and (min-height:680px){
+ body:has(#tc-premium.on){height:100vh;height:100dvh;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+ body:has(#tc-premium.on) #hdr{flex:none}
+ #main.on:has(#tc-premium.on){flex:1;min-height:0;padding:8px 12px;gap:8px;overflow:hidden}
+ #main.on:has(#tc-premium.on)>:not(#tc-premium){flex-shrink:0}
+ #main.on:has(#tc-premium.on)>.strip .stat{padding:5px 12px}
+ body.premium-window-mode #main:has(#tc-premium.on) #signal-box{display:none}
+ #tc-premium.on{flex:1;min-height:0;display:grid;gap:8px;overflow:hidden;
+  grid-template-columns:minmax(330px,.9fr) minmax(0,1.3fr) minmax(400px,1.05fr);
+  grid-template-rows:minmax(0,1.2fr) minmax(0,.8fr);
+  grid-template-areas:"prem gex hedge" "prem gex whale"}
+ #tc-premium.on>.premium-popout-bar{display:none}
+ #tc-premium.on #premium-top-row,#tc-premium.on #premium-whale-hedge{display:contents}
+ #tc-premium.on .premium-top-left{grid-area:prem;min-height:0;height:auto;overflow:auto}
+ #tc-premium.on #premium-top-row .prem-row{flex-wrap:nowrap;gap:6px}
+ #tc-premium.on #premium-top-row .prem-side{min-width:0;flex:1 1 0}
+ #tc-premium.on #premium-top-row #gex-ratio-panel{grid-area:gex;min-height:0;height:auto;display:flex;flex-direction:column;overflow:hidden}
+ #tc-premium.on #premium-top-row #gex-ratio-panel .gex-ratio-chart{flex:1;height:auto;min-height:220px}
+ #tc-premium.on #premium-top-row .gex-ratio-stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:6px}
+ #tc-premium.on #premium-top-row .gex-ratio-stat{padding:5px 8px}
+ #tc-premium.on #premium-top-row .gex-ratio-status{margin-top:4px;padding-top:0}
+ #tc-premium.on #premium-dealer-hedge{grid-area:hedge;min-height:0;overflow:auto;gap:8px}
+ #tc-premium.on #premium-dealer-hedge #dh-stats{margin:8px 0 2px!important;gap:6px;grid-template-columns:repeat(auto-fit,minmax(100px,1fr))}
+ #tc-premium.on #premium-dealer-hedge .stat{padding:6px 7px}
+ #tc-premium.on #premium-dealer-hedge .sv{font-size:15px}
+ #tc-premium.on #dh-strikes,#tc-premium.on #dh-minutes{max-height:none}
+ #tc-premium.on #premium-whale-block{grid-area:whale;min-height:0;display:flex;flex-direction:column;margin:0}
+ #tc-premium.on #premium-whale-block #wh-body{flex:1;min-height:0;max-height:none;overflow:auto}
+}
 #premium-whale-hedge{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:start}
 #premium-whale-block{min-width:0;overflow-x:auto}
 #premium-whale-block .fhdr,#premium-whale-block .frow{min-width:740px}
