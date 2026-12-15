@@ -339,3 +339,30 @@ test('grouped tape is rebuilt at most once per TAPE_GROUP_MIN_MS and a skipped r
   vm.runInContext('getGroupedTapeOrders();',ctx);
   assert.equal(vm.runInContext('builds',ctx),3,'cache reset forces an immediate rebuild');
 });
+
+test('0DTE expiry rolls to the next weekday at 16:00 New York time',()=>{
+  const names=['etTodayYmd','etMinutesNow','nextWeekday','activeExpiry','expiryDteLabel'];
+  const at=iso=>{
+    const RealDate=Date;
+    class FakeDate extends RealDate{constructor(...a){super(...(a.length?a:[iso]));}static now(){return new RealDate(iso).getTime();}}
+    const ctx=vm.createContext({console,Date:FakeDate,Intl,Math,Number,Object});
+    vm.runInContext('const EXPIRY_ROLL_MINUTES_ET=16*60;\n'+names.map(functionCode).join('\n'),ctx);
+    return ctx;
+  };
+  // Thứ Hai 14/12/2026, 15:59 ET (EST = UTC-5)
+  let ctx=at('2026-12-14T20:59:00Z');
+  assert.equal(ctx.activeExpiry(),'2026-12-14');
+  assert.equal(ctx.expiryDteLabel('2026-12-14'),'0DTE · today');
+  // 16:00 ET: 12/14 đã hết hạn, chuyển sang 12/15
+  ctx=at('2026-12-14T21:00:00Z');
+  assert.equal(ctx.activeExpiry(),'2026-12-15');
+  assert.equal(ctx.expiryDteLabel('2026-12-14'),'expired');
+  assert.equal(ctx.expiryDteLabel('2026-12-15'),'1DTE · next session');
+  // Thứ Sáu 18/12 sau 16:00 ET → thứ Hai 21/12
+  ctx=at('2026-12-18T21:30:00Z');
+  assert.equal(ctx.activeExpiry(),'2026-12-21');
+  // Sáng hôm sau, tab cũ vẫn giữ 12/14 → hiện expired
+  ctx=at('2026-12-15T14:00:00Z');
+  assert.equal(ctx.activeExpiry(),'2026-12-15');
+  assert.equal(ctx.expiryDteLabel('2026-12-14'),'expired');
+});

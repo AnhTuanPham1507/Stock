@@ -881,6 +881,20 @@ function etTodayYmd(){
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
+// Phút trong ngày theo giờ New York (0–1439).
+function etMinutesNow(){
+  const parts=Object.fromEntries(new Intl.DateTimeFormat("en-US",{
+    timeZone:"America/New_York",hour:"2-digit",minute:"2-digit",hourCycle:"h23"
+  }).formatToParts(new Date()).filter(p=>p.type!=="literal").map(p=>[p.type,p.value]));
+  return (+parts.hour%24)*60+(+parts.minute);
+}
+
+// Ngày đáo hạn đang còn giao dịch: 0DTE hết hạn lúc 16:00 ET, sau giờ đó chuyển sang ngày kế tiếp.
+const EXPIRY_ROLL_MINUTES_ET=16*60;
+function activeExpiry(){
+  return nextWeekday(etMinutesNow()>=EXPIRY_ROLL_MINUTES_ET?1:0);
+}
+
 function nextWeekday(n=0){
   const [year,month,day]=etTodayYmd().split("-").map(Number);
   const d=new Date(Date.UTC(year,month-1,day+n));
@@ -897,14 +911,28 @@ function isValidExpiry(value){
 function getSelectedExpiry(){
   const input=document.getElementById("expiry-select");
   const selected=String(input?.value||localStorage.getItem(EXPIRY_STORAGE_KEY)||"");
-  return isValidExpiry(selected) ? selected : nextWeekday(0);
+  return isValidExpiry(selected) ? selected : activeExpiry();
 }
 
 function expiryDteLabel(value){
   const today=new Date(`${etTodayYmd()}T00:00:00Z`);
   const expiry=new Date(`${value}T00:00:00Z`);
-  const days=Math.max(0,Math.round((expiry-today)/86400000));
-  return days===0 ? "0DTE · today" : `${days}DTE · selected expiration`;
+  const days=Math.round((expiry-today)/86400000);
+  if(days<0||(days===0&&etMinutesNow()>=EXPIRY_ROLL_MINUTES_ET)) return "expired";
+  if(days===0) return "0DTE · today";
+  return value===activeExpiry() ? `${days}DTE · next session` : `${days}DTE · selected expiration`;
+}
+
+// Tab để mở qua 16:00 ET hoặc qua đêm: ngày đáo hạn đã hết hạn thì tự chuyển sang ngày còn giao dịch.
+function rollExpiredExpiry(){
+  const input=document.getElementById("expiry-select");
+  const minimum=activeExpiry();
+  if(input&&input.min!==minimum) input.min=minimum;
+  const selected=getSelectedExpiry();
+  if(selected<minimum){
+    changeExpiration(minimum);
+    setStatus(`${selected} expired · switched to ${minimum}`);
+  }else updateExpiryNote(selected);
 }
 
 function updateExpiryNote(value){
@@ -915,7 +943,7 @@ function updateExpiryNote(value){
 function initExpirySelector(){
   const input=document.getElementById("expiry-select");
   if(!input) return;
-  const minimum=nextWeekday(0);
+  const minimum=activeExpiry();
   let selected=localStorage.getItem(EXPIRY_STORAGE_KEY)||minimum;
   if(!isValidExpiry(selected)||selected<minimum) selected=minimum;
   input.min=minimum;
@@ -932,7 +960,7 @@ function changeExpiration(value){
     showErr("Select a weekday expiration date.");
     return;
   }
-  const previous=String(localStorage.getItem(EXPIRY_STORAGE_KEY)||nextWeekday(0));
+  const previous=String(localStorage.getItem(EXPIRY_STORAGE_KEY)||activeExpiry());
   if(value===previous && chain.length) return;
 
   if(pressurePersistTimer){
@@ -5718,6 +5746,8 @@ if(CHART_WINDOW_MODE){
 }else{
   window.addEventListener("message",handleChartWindowMessage);
   initExpirySelector();
+  setInterval(rollExpiredExpiry,30000);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)rollExpiredExpiry();});
   initPressureContinuity();
   loadTape();
   loadFlowForce();
