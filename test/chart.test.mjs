@@ -125,7 +125,7 @@ test('a standalone chart changes timeframe locally and rejects unsupported inter
 });
 test('the browser keeps a Stocks price when the option chain is unavailable',async()=>{
   const ctx=context(['fetchAll'],`
-    const API_KEY='server-managed',MASSIVE_KEY='server-managed',DEMO_MODE=false,SIM_MODE=false;
+    const API_KEY='server-managed',MASSIVE_KEY='server-managed',DEMO_MODE=false,SIM_MODE=false,SYMBOL='SPY';
     let chainRequestId=0,chain=[],spyPrevClose=null,seenPrice=null,renderCount=0,lastStatus='';
     const nodes=new Map();
     const document={getElementById(id){if(!nodes.has(id))nodes.set(id,{style:{},textContent:''});return nodes.get(id);}};
@@ -134,7 +134,7 @@ test('the browser keeps a Stocks price when the option chain is unavailable',asy
     function applySpyPrice(price){seenPrice=price;}function renderAll(){renderCount++;}function showErr(message){throw Error(message);}
   `);
   ctx.URLSearchParams=URLSearchParams;
-  ctx.fetch=async()=>({ok:true,json:async()=>({stock:{price:500,previousClose:499,source:'rest'},chain:[],optionsError:{status:403,message:'Not entitled'}})});
+  ctx.fetch=async()=>({ok:true,json:async()=>({symbol:'SPY',stock:{price:500,previousClose:499,source:'rest'},chain:[],optionsError:{status:403,message:'Not entitled'}})});
   await ctx.fetchAll();
   assert.equal(vm.runInContext('seenPrice',ctx),500);
   assert.equal(vm.runInContext('document.getElementById("mode-badge").textContent',ctx),'STOCKS ONLY');
@@ -365,4 +365,34 @@ test('0DTE expiry rolls to the next weekday at 16:00 New York time',()=>{
   ctx=at('2026-12-15T14:00:00Z');
   assert.equal(ctx.activeExpiry(),'2026-12-15');
   assert.equal(ctx.expiryDteLabel('2026-12-14'),'expired');
+});
+
+test('symbol choice falls back safely and SPY keeps its existing storage keys',()=>{
+  const ctx=context(['pickSymbol'],'const SYMBOLS=["SPY","QQQ"];');
+  assert.equal(ctx.pickSymbol(null,null,null),'SPY');
+  assert.equal(ctx.pickSymbol('qqq','SPY'),'QQQ');
+  assert.equal(ctx.pickSymbol('TSLA','QQQ','SPY'),'QQQ');
+  const line=code.split('\n').find(row=>row.startsWith('const symbolDataKey'));
+  const key=vm.runInContext(`const DEMO_MODE=false;${line};symbolDataKey`,ctx);
+  assert.equal(key('SPY','options_swift_flow_tape_v2'),'options_swift_flow_tape_v2');
+  assert.equal(key('QQQ','options_swift_flow_tape_v2'),'QQQ:options_swift_flow_tape_v2');
+});
+
+test('storage cleanup removes only data of past expirations',()=>{
+  const ctx=context(['expiredStorageKeys']);
+  const old=['options_swift_flow_tape_v2:2026-12-24','QQQ:spy_pressure_prints_v5:2026-12-24','options_swift_gex_ratio_2026-12-24_60000','options_swift_flow_tape_v2:[object BeforeUnloadEvent]'];
+  const keep=['options_swift_flow_tape_v2:2026-12-28','QQQ:options_swift_gex_ratio_2026-12-28_60000','spyflow_selected_expiry','options_swift_chart_mode','optionsSwift.hedge.v10','options_swift_chart_flow_history_v1'];
+  assert.equal([...ctx.expiredStorageKeys([...old,...keep],'2026-12-28')].join(),old.join());
+});
+
+test('compact flow tape storage round-trips and still reads the previous format',()=>{
+  const fields=code.split('\n').find(row=>row.startsWith('const TAPE_STORE_FIELDS'));
+  const ctx=context(['packTapePrint','unpackTapePrint','normalizeTapeRecord','parseOCC'],`const SYMBOL='QQQ';function tapeTsMs(v){return Number(v);}${fields}`);
+  const print={sym:'O:QQQ261228C00478000',ts:1798255869270,side:'call',strike:478,price:2.05,size:1200,prem:246000,iv:.2,delta:.5,conditions:[232],execution:'ASK BUY',direction:'BULLISH',bid:1.95,ask:2.05,exchange:1,isNew:true,source:'ws'};
+  const read=row=>JSON.stringify(ctx.normalizeTapeRecord(ctx.unpackTapePrint(JSON.parse(JSON.stringify(row)))));
+  const packed=ctx.packTapePrint(print);
+  assert.equal(read(packed),read(print));
+  assert.ok(JSON.stringify(packed).length<JSON.stringify(print).length*.6);
+  assert.equal(JSON.parse(read(ctx.packTapePrint({...print,delta:null,bid:undefined}))).delta,null,'a missing value must not become 0');
+  assert.equal(JSON.parse(read({...print,sym:'O:SPY261228C00478000'})).sym,'','a contract of the other symbol is not trusted');
 });

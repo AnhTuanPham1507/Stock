@@ -1,16 +1,19 @@
+import { DEFAULT_SYMBOL } from "./massive.mjs";
+
 function serializeEvent(id, type, data) {
   return `id: ${id}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
 // Only option trades are replayed after a reconnect: they are the events a gap would lose
-// for good. Quotes, SPY ticks and statuses are superseded by the next one, and storing them
+// for good. Quotes, stock ticks and statuses are superseded by the next one, and storing them
 // used to fill the whole replay buffer within about a second at the open, so every
 // reconnect (one per SSE_MAX_CONNECTION_MS per client) fell back to "resync" and dropped
 // the option prints sent while the browser was reconnecting.
 const REPLAYED_EVENT_TYPES = new Set(["option_trade"]);
 
 function audienceMatches(client, audience) {
-  return !audience?.expiry || audience.expiry === client.expiry;
+  return (!audience?.symbol || audience.symbol === client.symbol)
+    && (!audience?.expiry || audience.expiry === client.expiry);
 }
 
 export class SseHub {
@@ -18,10 +21,10 @@ export class SseHub {
     this.config = config;
     this.clients = new Set();
     this.sequence = 0;
-    this.replay = [];
-    // Id of the newest replayable event that has been evicted. A client whose Last-Event-ID is
-    // older than this may have missed one, so it must resync instead of replaying.
-    this.replayFloor = 0;
+    // One replay window per symbol, so a busy symbol does not shorten the window of the other.
+    // floor: id of the newest replayable event that has been evicted. A client whose Last-Event-ID
+    // is older than this may have missed one, so it must resync instead of replaying.
+    this.replays = new Map();
     this.changeHandler = null;
     this.heartbeat = setInterval(() => this.sendHeartbeats(), config.sseHeartbeatMs);
     this.heartbeat.unref?.();
@@ -37,7 +40,7 @@ export class SseHub {
   }
 
   getSubscriptions() {
-    return [...this.clients].map(({ user, expiry, range }) => ({ userId: user.sub, expiry, range }));
+    return [...this.clients].map(({ user, symbol, expiry, range }) => ({ userId: user.sub, symbol, expiry, range }));
   }
 
   countForUser(userId) {
@@ -58,6 +61,7 @@ export class SseHub {
       request,
       response,
       user,
+      symbol: subscription.symbol || DEFAULT_SYMBOL,
       expiry: subscription.expiry,
       range: subscription.range,
       blocked: false,
@@ -79,6 +83,7 @@ export class SseHub {
     if (Number.isSafeInteger(lastId) && lastId > 0) this.replayFrom(client, lastId);
     this.sendDirect(client, "ready", {
       connectedAt: Date.now(),
+      symbol: client.symbol,
       expiry: client.expiry,
       range: client.range
     });
@@ -100,8 +105,9 @@ export class SseHub {
     // Serialize once for every subscriber instead of once per client.
     const chunk = serializeEvent(id, type, data);
     if (REPLAYED_EVENT_TYPES.has(type)) {
-      this.replay.push({ id, chunk, audience });
-      if (this.replay.length > this.config.sseReplaySize) this.replayFloor = this.replay.shift().id;
+      const replay = this.replayFor(audience?.symbol);
+      replay.entries.push({ id, chunk, audience });
+      if (replay.entries.length > this.config.sseReplaySize) replay.floor = replay.entries.shift().id;
     }
     for (const client of this.clients) {
       if (audienceMatches(client, audience)) this.enqueue(client, chunk);
@@ -112,12 +118,18 @@ export class SseHub {
     this.enqueue(client, serializeEvent(++this.sequence, type, data));
   }
 
+  replayFor(symbol = DEFAULT_SYMBOL) {
+    if (!this.replays.has(symbol)) this.replays.set(symbol, { entries: [], floor: 0 });
+    return this.replays.get(symbol);
+  }
+
   replayFrom(client, lastId) {
-    if (lastId < this.replayFloor) {
+    const replay = this.replayFor(client.symbol);
+    if (lastId < replay.floor) {
       this.sendDirect(client, "resync", { reason: "replay-window-expired" });
       return;
     }
-    for (const entry of this.replay) {
+    for (const entry of replay.entries) {
       if (entry.id > lastId && audienceMatches(client, entry.audience)) this.enqueue(client, entry.chunk);
     }
   }

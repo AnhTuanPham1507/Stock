@@ -106,3 +106,19 @@ test("bootstrap and candles require a session for every client", async () => {
     assert.equal(builds, 0);
   });
 });
+
+test("market routes pass the symbol on, default to SPY and reject unknown symbols", async () => {
+  const seen = [];
+  const market = {
+    getBootstrap: async (expiry, symbol) => { seen.push(symbol); return { symbol, expiry, chain: [] }; },
+    getCandles: async (from, to, symbol) => { seen.push(symbol); return { results: [] }; }
+  };
+  await withHandler({ market }, async base => {
+    await fetch(`${base}/api/v1/bootstrap?expiry=2030-01-04`);
+    await fetch(`${base}/api/v1/bootstrap?expiry=2030-01-04&symbol=QQQ`);
+    await fetch(`${base}/api/v1/candles?from=2030-01-03&to=2030-01-04&symbol=QQQ`);
+    for (const path of ["bootstrap?expiry=2030-01-04", "candles?from=2030-01-03&to=2030-01-04", "stream?expiry=2030-01-04"])
+      assert.equal((await fetch(`${base}/api/v1/${path}&symbol=TSLA`)).status, 400);
+  });
+  assert.deepEqual(seen, ["SPY", "QQQ", "QQQ"]);
+});

@@ -3,7 +3,47 @@
 const pageParams = new URLSearchParams(location.search);
 const CHART_WINDOW_MODE = pageParams.get("chartWindow")==="1";
 const DEMO_MODE = pageParams.get("demo")==="1";
-const dataKey = name => DEMO_MODE ? "demo:" + name : name;
+// ─── mã đang xem (SPY / QQQ) ──────────────────────────────────────────────────
+// Mỗi cửa sổ chỉ xem một mã; đổi mã = tải lại trang nên không có state nào lẫn giữa 2 mã.
+// Thứ tự: ?symbol= → tab hiện tại (sessionStorage) → lần chọn gần nhất → SPY.
+const SYMBOLS = ["SPY","QQQ"];
+const SYMBOL_STORAGE_KEY = "phv_symbol";
+function pickSymbol(...candidates){
+  for(const value of candidates){
+    const symbol=String(value||"").toUpperCase();
+    if(SYMBOLS.includes(symbol))return symbol;
+  }
+  return SYMBOLS[0];
+}
+function readSymbolStorage(name){try{return globalThis[name].getItem(SYMBOL_STORAGE_KEY);}catch(_){return null;}}
+const SYMBOL = pickSymbol(pageParams.get("symbol"),readSymbolStorage("sessionStorage"),readSymbolStorage("localStorage"));
+try{sessionStorage.setItem(SYMBOL_STORAGE_KEY,SYMBOL);}catch(_){}
+// SPY giữ nguyên tên key cũ để không mất dữ liệu khách đã lưu; mã khác có tiền tố riêng.
+const symbolDataKey = (symbol,name) => (DEMO_MODE ? "demo:" : "") + (symbol===SYMBOLS[0] ? "" : symbol+":") + name;
+const dataKey = name => symbolDataKey(SYMBOL,name);
+for(const el of document.querySelectorAll("[data-symbol-text]"))el.textContent=SYMBOL;
+for(const el of document.querySelectorAll("[data-symbol-select]"))el.value=SYMBOL;
+document.title=`${SYMBOL} Flow · PhoHoaViet`;
+
+function symbolUrl(symbol,href=location.href){
+  const url=new URL(href);url.searchParams.set("symbol",symbol);
+  return url.toString();
+}
+function changeSymbol(value){
+  const next=pickSymbol(value,SYMBOL);
+  if(next===SYMBOL)return;
+  try{
+    localStorage.setItem(symbolDataKey(next,"spyflow_selected_expiry"),getSelectedExpiry());
+    localStorage.setItem(SYMBOL_STORAGE_KEY,next);
+    sessionStorage.setItem(SYMBOL_STORAGE_KEY,next);
+  }catch(_){}
+  // Cửa sổ Chart / Premium đang mở chuyển theo cùng mã, rồi tự nối lại với trang này.
+  for(const popup of [chartExternalWindow,premiumExternalWindow]){
+    try{if(popup&&!popup.closed)popup.location.replace(symbolUrl(next,popup.location.href));}catch(_){}
+  }
+  // Dữ liệu mã hiện tại được lưu trong các handler "pagehide".
+  location.replace(symbolUrl(next));
+}
 const EXPIRY_STORAGE_KEY = dataKey("spyflow_selected_expiry");
 const SERVER_MANAGED_FEED = true;
 // Provider credentials are owned by Node and never enter the browser.
@@ -64,7 +104,7 @@ async function checkTerminalSession(){
 // Inline event attributes were converted to inert data attributes so CSP can
 // block injected scripts. Only this explicit function allowlist can run.
 const UI_ACTIONS={
-  changeExpiration,setScenario,setSimSpeed,
+  changeSymbol,changeExpiration,setScenario,setSimSpeed,
   switchTab,openPremiumWindow,openChartWindow,toggleAR,fetchAll,
   setPressurePremiumFilter,setCt,setSrt,setTapeViewMode,setTapePremium,
   setTapePremiumCustom,setTapeStatusFilter,setWsRange,toggleWsDebug,clearTape,
@@ -566,10 +606,19 @@ function scheduleTapePersist(){
   if(tapePersistTimer) return;
   tapePersistTimer=setTimeout(()=>{tapePersistTimer=null;persistTape();},750);
 }
+// Lưu mỗi lệnh thành mảng giá trị (bỏ tên trường, ~1/2 dung lượng) để 2 mã SPY + QQQ cùng vừa ~5 MB localStorage.
+const TAPE_STORE_FIELDS=["sym","ts","side","strike","price","size","prem","iv","delta","conditions","execution","direction","bid","ask","exchange","source"];
+function packTapePrint(p){
+  return TAPE_STORE_FIELDS.map(field=>field==="ts"?tapeTsMs(p.ts):p[field]??null);
+}
+function unpackTapePrint(row){
+  if(!Array.isArray(row))return row; // bản lưu cũ: object đầy đủ
+  return Object.fromEntries(TAPE_STORE_FIELDS.map((field,i)=>[field,row[i]??undefined])); // null → undefined để không bị hiểu là 0
+}
 function persistTape(expiry=getSelectedExpiry()){
   try{
     pruneTapePrints();
-    const keep=tapePrints.slice(0,TAPE_PERSIST_MAX).map(p=>({...p,ts:tapeTsMs(p.ts),firstMs:p.firstMs==null?p.firstMs:tapeTsMs(p.firstMs),isNew:false}));
+    const keep=tapePrints.slice(0,TAPE_PERSIST_MAX).map(packTapePrint);
     localStorage.setItem(tapeStoreKey(expiry),JSON.stringify({savedAt:Date.now(),prints:keep}));
   }catch(e){ console.warn("Flow tape persistence skipped",e); }
 }
@@ -578,7 +627,7 @@ function normalizeTapeRecord(raw){
   const ts=tapeTsMs(raw.ts),strike=Number(raw.strike),price=Number(raw.price),size=Number(raw.size),prem=Number(raw.prem);
   if(!Number.isFinite(ts)||!Number.isFinite(strike)||!Number.isFinite(price)||!Number.isFinite(size)||!Number.isFinite(prem))return null;
   if(ts<=0||strike<=0||price<=0||size<=0||prem<0||!['call','put'].includes(raw.side))return null;
-  const sym=typeof raw.sym==="string"&&/^O:SPY\d{6}[CP]\d{8}$/.test(raw.sym)?raw.sym:"";
+  const sym=typeof raw.sym==="string"&&parseOCC(raw.sym)?.underlying===SYMBOL?raw.sym:"";
   const executions=new Set(["ASK BUY","BID SELL","MULTI-LEG","LATE PRINT","NO NBBO","STALE NBBO","MID / UNCLEAR","MID/UNCLEAR"]);
   const directions=new Set(["BULLISH","BEARISH","UNCLEAR"]);
   return {
@@ -601,7 +650,7 @@ function loadTape(){
     const raw=localStorage.getItem(tapeStoreKey());
     if(!raw) return;
     const parsed=JSON.parse(raw);
-    const prints=dropSnapshotDuplicates((Array.isArray(parsed?.prints)?parsed.prints:[]).map(normalizeTapeRecord).filter(Boolean));
+    const prints=dropSnapshotDuplicates((Array.isArray(parsed?.prints)?parsed.prints:[]).map(unpackTapePrint).map(normalizeTapeRecord).filter(Boolean));
     const cutoff=Date.now()-TAPE_RETENTION_MS;
     tapePrints=prints.filter(p=>tapeTsMs(p?.ts)>=cutoff).slice(0,TAPE_RAW_MAX);
     tapeGroupedDirty=true; tapeGroupedCacheAt=0;
@@ -950,6 +999,16 @@ function initExpirySelector(){
   input.value=selected;
   localStorage.setItem(EXPIRY_STORAGE_KEY,selected);
   updateExpiryNote(selected);
+}
+
+// Xoá dữ liệu lưu theo ngày đáo hạn đã qua (cả 2 mã): không chọn lại được nữa mà vẫn chiếm ~5 MB của trình duyệt.
+function expiredStorageKeys(keys,today){
+  const dated=/(?:options_swift_flow_tape_v2|spy_pressure_prints_v5|options_swift_candle_contracts_v2|options_swift_flow_force_v1):(\d{4}-\d{2}-\d{2})$|options_swift_gex_ratio_(\d{4}-\d{2}-\d{2})_\d+$/;
+  // "[object BeforeUnloadEvent]": khoá rác do bản cũ truyền nhầm event làm ngày đáo hạn.
+  return keys.filter(key=>{if(key.endsWith(":[object BeforeUnloadEvent]"))return true;const m=dated.exec(key);return !!m&&(m[1]||m[2])<today;});
+}
+function cleanExpiredStorage(){
+  try{for(const key of expiredStorageKeys(Object.keys(localStorage),etTodayYmd()))localStorage.removeItem(key);}catch(_){}
 }
 
 function changeExpiration(value){
@@ -1379,10 +1438,10 @@ function optionsApiKey(){
 }
 
 async function pg(path){
-  const match=/^\/v2\/aggs\/ticker\/SPY\/range\/1\/minute\/(\d{4}-\d{2}-\d{2})\/(\d{4}-\d{2}-\d{2})(?:\?|$)/.exec(String(path||""));
+  const match=/^\/v2\/aggs\/ticker\/[A-Z]+\/range\/1\/minute\/(\d{4}-\d{2}-\d{2})\/(\d{4}-\d{2}-\d{2})(?:\?|$)/.exec(String(path||""));
   if(!match) throw Object.assign(new Error("Unsupported market-data request."),{status:400});
   if(DEMO_MODE) return demoCandleHistory(match[1],match[2]);
-  const query=new URLSearchParams({from:match[1],to:match[2]});
+  const query=new URLSearchParams({symbol:SYMBOL,from:match[1],to:match[2]});
   const r=await fetch(`/api/v1/candles?${query}`,{headers:{Accept:"application/json"},credentials:"same-origin"});
   const body=await r.json().catch(()=>({}));
   if(r.status===401)notifyTerminalSessionExpired();
@@ -1405,10 +1464,11 @@ async function fetchAll(){
     if(DEMO_MODE){
       payload=demoBootstrap(expiry);
     }else{
-      const query=new URLSearchParams({expiry});
+      const query=new URLSearchParams({symbol:SYMBOL,expiry});
       const response=await fetch(`/api/v1/bootstrap?${query}`,{headers:{Accept:"application/json"},credentials:"same-origin"});
       payload=await response.json().catch(()=>({}));
       if(!response.ok) throw Object.assign(new Error(payload.error||`${response.status} ${response.statusText}`),{status:response.status});
+      if(payload.symbol!==SYMBOL) throw new Error(`Server returned ${payload.symbol||"another symbol"} instead of ${SYMBOL}`);
     }
     if(requestId!==chainRequestId || expiry!==getSelectedExpiry()) return;
     const nextChain=Array.isArray(payload.chain)?payload.chain:[];
@@ -1426,7 +1486,7 @@ async function fetchAll(){
       const notice=document.getElementById("plan-box"),issue=payload.optionsError;
       notice.style.display="block";
       notice.textContent=issue?.status===403
-        ? "OPTIONS ACCESS UNAVAILABLE · The current Options plan does not allow the chain snapshot. SPY candles, EMA, ADX/DI and price studies remain available through the Stocks feed. Option flow, GEX and option walls require Options data."
+        ? `OPTIONS ACCESS UNAVAILABLE · The current Options plan does not allow the ${SYMBOL} chain snapshot. ${SYMBOL} candles, EMA, ADX/DI and price studies remain available through the Stocks feed. Option flow, GEX and option walls require Options data.`
         : `OPTIONS UNAVAILABLE · ${issue?.message||`No contracts returned for ${expiry}. Select an active expiration.`} · The Stocks chart remains available independently.`;
       setStatus("Stocks feed available · options unavailable");
     }
@@ -1600,7 +1660,7 @@ function updateGexRatioHistogram(totalCallGEX,totalPutGEX,fallbackCallGamma=0,fa
   const colors=marketRows.map(row=>row.marketDir<0?"rgba(248,113,113,.88)":"rgba(52,211,153,.88)");
   const zeroLine={id:"gexRatioZero",afterDraw(chart){const y=chart.scales?.y?.getPixelForValue(0);const a=chart.chartArea;if(!a||!Number.isFinite(y))return;const c=chart.ctx;c.save();c.strokeStyle="rgba(226,232,240,.48)";c.lineWidth=1;c.setLineDash([4,4]);c.beginPath();c.moveTo(a.left,y);c.lineTo(a.right,y);c.stroke();c.restore();}};
   const data={labels,datasets:[
-    {type:"bar",label:"GEX / SPY Move",data:vals,backgroundColor:colors,borderColor:colors,borderWidth:0,minBarLength:3,barPercentage:.9,categoryPercentage:.95,order:2},
+    {type:"bar",label:`GEX / ${SYMBOL} Move`,data:vals,backgroundColor:colors,borderColor:colors,borderWidth:0,minBarLength:3,barPercentage:.9,categoryPercentage:.95,order:2},
     {type:"line",label:"BB Upper",data:bands.upper,borderColor:"rgba(41,98,255,.9)",backgroundColor:"transparent",borderWidth:1,pointRadius:0,pointHoverRadius:3,tension:0,borderJoinStyle:"round",spanGaps:true,order:0,fill:false},
     {type:"line",label:"BB Mid",data:bands.mid,borderColor:"#fbbf24",backgroundColor:"transparent",borderWidth:1.2,borderDash:[4,3],pointRadius:0,pointHoverRadius:3,tension:0,spanGaps:true,order:0,fill:false},
     {type:"line",label:"BB Lower",data:bands.lower,borderColor:"rgba(41,98,255,.9)",backgroundColor:"rgba(41,98,255,.08)",borderWidth:1,pointRadius:0,pointHoverRadius:3,tension:0,borderJoinStyle:"round",spanGaps:true,order:0,fill:1}
@@ -1621,7 +1681,7 @@ function updateGexRatioHistogram(totalCallGEX,totalPutGEX,fallbackCallGamma=0,fa
   const options={responsive:true,maintainAspectRatio:false,animation:false,interaction:{mode:"index",intersect:false},plugins:{legend:{display:true,labels:{color:"#c8d7e5",boxWidth:14,font:{family:"Courier New",size:12}}},tooltip:{callbacks:{label:c=>{
       if(c.dataset.type!=="bar") return `${c.dataset.label}: ${Number(c.raw).toFixed(1)}%`;
       const row=marketRows[c.dataIndex]||{};
-      const dir=row.marketDir>0?"SPY UP":row.marketDir<0?"SPY DOWN":"SPY FLAT";
+      const dir=`${SYMBOL} ${row.marketDir>0?"UP":row.marketDir<0?"DOWN":"FLAT"}`;
       return [`${dir} · bar ${Number(c.raw).toFixed(1)}%`,`Raw GEX ratio: ${Number(row.r||0)>=0?"+":""}${Number(row.r||0).toFixed(1)}%`];
     }}}},scales:{x:{grid:{display:false},ticks:{color:"#8ea4b8",font:{family:"Courier New",size:11},autoSkip:false,maxRotation:0,callback:xTickLabel}},y:{min:-axis,max:axis,grid:{color:"rgba(26,40,64,.72)"},ticks:{color:"#9fb4c8",font:{family:"Courier New",size:11},callback:v=>`${v}%`},title:{display:true,text:"Signed GEX Ratio (%)",color:"#9fb4c8",font:{family:"Courier New",size:11}}}}};
   if(chartGexRatio){
@@ -1894,7 +1954,7 @@ function renderAll(){
     const dist = spyPrice ? (callWall.strike - spyPrice).toFixed(2) : null;
     const dEl  = document.getElementById("cw-dist");
     if(dEl){
-      dEl.textContent = dist ? (dist>0 ? "\u25b2 $"+dist+" above SPY" : "\u25bc $"+Math.abs(dist)+" below SPY") : "";
+      dEl.textContent = dist ? (dist>0 ? "\u25b2 $"+dist+" above "+SYMBOL : "\u25bc $"+Math.abs(dist)+" below "+SYMBOL) : "";
       dEl.style.color = dist>0 ? "var(--green)" : "var(--red)";
     }
   }
@@ -2634,7 +2694,7 @@ function resetTapePage(){ tapePage=0; }
 // Optional VIX context is unavailable in this server's SPY-only data API.
 function getVixAiContext(){return {available:false,pts:0};}
 let vixLast=null;
-const vixFeedError="not configured in the server SPY feed";
+const vixFeedError="not configured in the server feed";
 function lookupChainContract(sym,type,strike){
   return chain.find(c=>(sym&&c.details?.ticker===sym)||(!sym&&c.details?.contract_type===type&&Number(c.details?.strike_price)===Number(strike)))||null;
 }
@@ -2642,7 +2702,7 @@ function getGammaFlipAiContext(type,current){
   const flip=Number(gammaFlipState.price),price=Number(current),isCall=type==="call";
   if(!Number.isFinite(flip)||flip<=0||!Number.isFinite(price))return{available:false,pts:0,flip:null,aligned:false,label:"Gamma Flip unavailable"};
   const above=price>=flip,aligned=isCall?above:!above,distance=price-flip;
-  return{available:true,pts:aligned?10:0,flip,above,aligned,distance,label:`SPY ${above?"above":"below"} Gamma Flip ${flip.toFixed(2)} by ${Math.abs(distance).toFixed(2)}`};
+  return{available:true,pts:aligned?10:0,flip,above,aligned,distance,label:`${SYMBOL} ${above?"above":"below"} Gamma Flip ${flip.toFixed(2)} by ${Math.abs(distance).toFixed(2)}`};
 }
 function renderGammaFlipState(){
   const flip=Number(gammaFlipState.price),spot=Number(spyPrice),has=Number.isFinite(flip)&&flip>0;
@@ -2726,7 +2786,7 @@ window.osShowHammerPatterns=false; // All Candle Patterns đã gỡ khỏi chart
 class OptionsSwiftCanvasChart{
   constructor(container,options={}){
     this.container=container;this.options={...options};this.series=[];this.range=null;this.priceOffset=0;this.priceScaleFactor=1;this.boundsCache=null;this.rangeListeners=new Set();this.pointer=null;this.drag=null;this.editDrag=null;this.frame=null;this.drawings=[];this.drawingPoints=[];this.drawingTool="trend";this.magnetMode=true;this.extendTrend=true;this.drawingMode=false;this.selectedDrawing=null;this.hoverDrawing=null;this.supplyDemandZones=[];this.supplyDemandNoTradeArea=null;this.supplyDemandSignals=[];this.showSupplyDemand=true;this.showVolumeProfile=true;
-    this.canvas=document.createElement("canvas");this.canvas.className="os-chart-canvas";this.canvas.setAttribute("aria-label","Live SPY chart");container.replaceChildren(this.canvas);this.ctx=this.canvas.getContext("2d",{alpha:false});
+    this.canvas=document.createElement("canvas");this.canvas.className="os-chart-canvas";this.canvas.setAttribute("aria-label",`Live ${SYMBOL} chart`);container.replaceChildren(this.canvas);this.ctx=this.canvas.getContext("2d",{alpha:false});
     this.timeApi={fitContent:()=>this.fitContent(),getVisibleLogicalRange:()=>this.getVisibleLogicalRange(),setVisibleLogicalRange:r=>this.setVisibleLogicalRange(r),timeToCoordinate:t=>this.timeToCoordinate(t),subscribeVisibleLogicalRangeChange:fn=>this.rangeListeners.add(fn)};
     this.priceApi={applyOptions:()=>{}};
     this._bindInteractions();this.applyOptions({width:options.width||container.clientWidth,height:options.height||container.clientHeight});if(options.handleScroll!==false)window.addEventListener("keydown",e=>{const tag=String(document.activeElement?.tagName||"").toUpperCase();if(["INPUT","SELECT","TEXTAREA"].includes(tag))return;if((e.key==="Delete"||e.key==="Backspace")&&this.selectedDrawing){e.preventDefault();this.deleteDrawing(this.selectedDrawing);}else if(e.key==="Escape"){this.drawingPoints=[];this.selectedDrawing=null;globalThis.updateCustomDrawingControls?.();this.render();}});
@@ -3314,7 +3374,7 @@ function sdNoTradeArea(zones,current){
 }
 function sdEntrySignal(zones){
   if(!tvBars.length)return{signal:"WAIT",detail:"waiting for live price / flow data",confidence:0,confirmed:false};
-  if(tvTimeframe!==1)return{signal:"WAIT",detail:"switch to 1m for SPY 0DTE AI entry signals",confidence:0,confirmed:false};
+  if(tvTimeframe!==1)return{signal:"WAIT",detail:`switch to 1m for ${SYMBOL} 0DTE AI entry signals`,confidence:0,confirmed:false};
 
   const i=tvBars.length-1,bar=tvBars[i],current=Number(bar.close),d=studyData(tvBars);
   const ema9=Number(d.ema9[i]?.value),ema21=Number(d.ema21[i]?.value),ema200=Number(d.ema200[i]?.value);
@@ -4552,7 +4612,7 @@ function renderFlowCandleLabels(){
     const connector=document.createElement("div");connector.className="tv-flow-connector";connector.style.left=`${item.x}px`;connector.style.top=`${Math.min(candleY,labelEdgeY)}px`;connector.style.height=`${Math.max(4,Math.abs(candleY-labelEdgeY))}px`;connector.style.borderLeftColor=bias==="BULLISH"?"rgba(52,211,153,.55)":bias==="BEARISH"?"rgba(251,113,133,.55)":"rgba(251,191,36,.45)";
     const badge=document.createElement("div");badge.className=`tv-flow-candle-label ${placement} ${bias.toLowerCase()}`;badge.style.left=`${labelX}px`;badge.style.top=`${top}px`;
     const main=document.createElement("span");main.className=`flow-order-main ${bias.toLowerCase()}`;main.textContent=labelText;
-    const outcomeText=outcome.pending?`${outcome.horizon}m result pending`:outcome.movePct==null?`${outcome.horizon}m result unavailable`:`${outcome.horizon}m ${outcome.followed?"FOLLOWED ✓":"DID NOT FOLLOW ✕"} · SPY ${outcome.movePct>=0?"+":""}${(outcome.movePct*100).toFixed(2)}%`;
+    const outcomeText=outcome.pending?`${outcome.horizon}m result pending`:outcome.movePct==null?`${outcome.horizon}m result unavailable`:`${outcome.horizon}m ${outcome.followed?"FOLLOWED ✓":"DID NOT FOLLOW ✕"} · ${SYMBOL} ${outcome.movePct>=0?"+":""}${(outcome.movePct*100).toFixed(2)}%`;
     badge.append(main);
     badge.title=`ONE STORED ORDER · ${order.side.toUpperCase()} $${order.strike} · ${execution} · ${dte}DTE · ${bias} · ${fD(item.premium)} · ${fN(order.size)} contracts · ${fN(order.printCount||1)} original print${Number(order.printCount||1)===1?"":"s"} · ${order.orderType||"ORDER"} · ${outcomeText}`;
     fragment.append(connector,badge);renderedCount++;
@@ -4622,7 +4682,7 @@ async function loadTradingChart(force=false){
   tvLoading=true;const st=document.getElementById("tv-chart-status");if(st){st.textContent=DEMO_MODE?"Loading synthetic candles.":"Loading Massive candles…";st.classList.remove("tv-error");}
   try{
     const end=chartDateET(),start=chartStartDate();
-    const j=await pg(`/v2/aggs/ticker/SPY/range/1/minute/${start}/${end}?adjusted=true&sort=asc&limit=50000`);
+    const j=await pg(`/v2/aggs/ticker/${SYMBOL}/range/1/minute/${start}/${end}?adjusted=true&sort=asc&limit=50000`);
     const raw=(j?.results||[]).map(r=>({time:Math.floor(r.t/1000),open:r.o,high:r.h,low:r.l,close:r.c,volume:r.v||0,vwap:r.vw??r.c}));
     if(!raw.length)throw new Error("No candle data returned for this stock plan.");
     // REST is authoritative on reopen. De-duplicate by exact 1-minute timestamp,
@@ -4639,7 +4699,7 @@ async function reconcileFinalizedTradingCandles(){
   if((CHART_WINDOW_MODE&&window.opener&&!window.opener.closed)||!API_KEY||tvLoading||!tvBars.length)return;
   try{
     const day=chartDateET();
-    const j=await pg(`/v2/aggs/ticker/SPY/range/1/minute/${day}/${day}?adjusted=true&sort=asc&limit=5000`);
+    const j=await pg(`/v2/aggs/ticker/${SYMBOL}/range/1/minute/${day}/${day}?adjusted=true&sort=asc&limit=5000`);
     const raw=(j?.results||[]).map(r=>({time:Math.floor(r.t/1000),open:r.o,high:r.h,low:r.l,close:r.c,volume:r.v||0,vwap:r.vw??r.c}));
     if(!raw.length)return;
     const official=aggregateBars(raw,tvTimeframe),span=tvTimeframe*60,cutoff=Math.floor(Date.now()/1000)-12;
@@ -4848,8 +4908,8 @@ function setDetachedChartState(detached){document.querySelector(".tv-shell")?.cl
 function openChartWindow(){
   if(CHART_WINDOW_MODE)return;
   if(isChartWindowOpen()){focusChartWindow();scheduleChartWindowSync(true);return;}
-  const url=new URL(location.href);url.searchParams.set("chartWindow","1");url.hash="chart";
-  chartExternalWindow=window.open(url.toString(),"optionsSwiftChartWindow","width=1550,height=950,resizable=yes,scrollbars=no");
+  const url=new URL(symbolUrl(SYMBOL));url.searchParams.set("chartWindow","1");url.hash="chart";
+  chartExternalWindow=window.open(url.toString(),`optionsSwiftChartWindow${SYMBOL}`,"width=1550,height=950,resizable=yes,scrollbars=no");
   if(!chartExternalWindow){const st=document.getElementById("tv-chart-status");if(st){st.textContent="Allow this site to open the chart window";st.classList.add("tv-error");}return;}
   setDetachedChartState(true);chartExternalWindow.focus();
   clearInterval(chartWindowCloseTimer);chartWindowCloseTimer=setInterval(()=>{if(!isChartWindowOpen())restoreEmbeddedChart();},600);
@@ -4953,6 +5013,7 @@ function scheduleChartWindowFlowSync(force=false){
 }
 function postChartWindowMessage(target,message){
   if(DEMO_MODE) message.demo=true;
+  message.symbol=SYMBOL;
   target.postMessage(message,location.origin);
 }
 function sendChartWindowCommand(command,value){if(CHART_WINDOW_MODE&&window.opener&&!window.opener.closed)postChartWindowMessage(window.opener,{type:"OPTIONS_SWIFT_CHART_COMMAND",command,value});}
@@ -5003,6 +5064,7 @@ async function handleChartWindowMessage(event){
   if(event.origin!==location.origin)return;
   const data=event.data||{};
   if(Boolean(data.demo)!==DEMO_MODE)return;
+  if((data.symbol||SYMBOLS[0])!==SYMBOL)return; // cửa sổ kia đang ở mã khác (đang chuyển mã)
   if(CHART_WINDOW_MODE){
     if(event.source!==window.opener)return;
     if(data.type==="OPTIONS_SWIFT_CHART_SNAPSHOT")receiveChartWindowSnapshot(data);
@@ -5265,13 +5327,13 @@ function showErr(m){const e=document.getElementById("errbox");e.textContent="⚠
 // ═════════════════════════════════════════════════════════════════════════════
 // Node streams sanitized option trades and NBBO quotes to this page over SSE.
 
-// Build OCC ticker: O:SPY + YYMMDD + C/P + strike*1000 zero-padded to 8
+// Build OCC ticker: O:<SYMBOL> + YYMMDD + C/P + strike*1000 zero-padded to 8
 function occTicker(expYMD, type, strike){
   if(!expYMD || !type || strike==null) return null;
   const d = expYMD.replace(/-/g,"").slice(2); // 2025-12-19 → 251219
   const t = type === "call" ? "C" : "P";
   const s = Math.round(strike * 1000).toString().padStart(8, "0");
-  return `O:SPY${d}${t}${s}`;
+  return `O:${SYMBOL}${d}${t}${s}`;
 }
 
 // Reverse: parse OCC ticker into fields
@@ -5648,7 +5710,7 @@ function reconnectRealtimeStream(){
 function connectRealtimeStream(){
   if(!API_KEY)return;
   const expiry=getSelectedExpiry();
-  const params=new URLSearchParams({expiry,range:String(wsRangeDollars)});
+  const params=new URLSearchParams({symbol:SYMBOL,expiry,range:String(wsRangeDollars)});
   const url=`/api/v1/stream?${params}`;
   if(serverEvents&&serverStreamUrl===url&&serverEvents.readyState!==EventSource.CLOSED)return;
   closeRealtimeStream();
@@ -5746,6 +5808,7 @@ if(CHART_WINDOW_MODE){
 }else{
   window.addEventListener("message",handleChartWindowMessage);
   initExpirySelector();
+  cleanExpiredStorage();
   setInterval(rollExpiredExpiry,30000);
   document.addEventListener("visibilitychange",()=>{if(!document.hidden)rollExpiredExpiry();});
   initPressureContinuity();
@@ -5784,7 +5847,7 @@ if(CHART_WINDOW_MODE){
     renderFlowTape();
   });
   window.addEventListener("pagehide",()=>{clearInterval(chartReconcileTimer);persistTape();persistChartFlowArchive();persistFlowForce();persistCandleContractTotals();});
-  window.addEventListener("beforeunload",persistTape);
+  window.addEventListener("beforeunload",()=>persistTape());
 }
 
 // Keep the GEX Ratio interval menu synchronized with the saved bucket interval.
@@ -5804,6 +5867,7 @@ let premiumExternalWindow=null;
 function premiumPopoutUrl(){
   const params=new URLSearchParams(location.search);
   params.set("popout","premium");
+  params.set("symbol",SYMBOL);
   const url=new URL(location.href);
   url.search=params.toString();
   url.hash="premium";
@@ -5814,7 +5878,7 @@ function openPremiumWindow(){
   if(PREMIUM_POPOUT_MODE)return;
   try{
     if(isPremiumWindowOpen()){premiumExternalWindow.focus();return;}
-    premiumExternalWindow=window.open(premiumPopoutUrl(),"optionsSwiftPremiumWindow","width=1550,height=950,resizable=yes,scrollbars=yes");
+    premiumExternalWindow=window.open(premiumPopoutUrl(),`optionsSwiftPremiumWindow${SYMBOL}`,"width=1550,height=950,resizable=yes,scrollbars=yes");
     if(!premiumExternalWindow){
       alert("Pop-up blocked. Allow pop-ups for this site, then click PREMIUM again.");
       return;

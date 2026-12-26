@@ -11,7 +11,7 @@ This project migrates `Pop Up.html` into a standalone Node.js service. The brows
 - `/api/v1/bootstrap` and `/api/v1/candles` have no shared response cache: every request builds a fresh body (new `generatedAt`), gzipped when the client accepts it.
 - `Cross-Origin-Opener-Policy` is `unsafe-none` so the detached Chart window keeps `window.opener` and syncs with the dashboard instead of running a second chart.
 - Browser updates use one authenticated `/api/v1/stream` SSE connection with heartbeats, replay IDs, bounded queues, and slow-client eviction.
-- Option quotes are coalesced into 100 ms batches; trades and SPY ticks are pushed immediately.
+- Option quotes are coalesced into 100 ms batches; trades and stock ticks are pushed immediately.
 - Production accepts a short-lived, one-time HS256 JWT from the PhoHoaViet website (`?token=`) and keeps a 15-minute server-side session that the website renews from the parent page.
 - The frontend uses no inline JavaScript handlers. Third-party messages are schema-limited before reaching the browser, and the debug console renders them with `textContent`.
 
@@ -95,9 +95,9 @@ Sessions are held in process memory: restarting Node signs everyone out until th
 
 - `GET /?token=<JWT>` — validates a website token, sets `ot_session`, redirects without the token.
 - `POST /auth/refresh` — JSON `{token}`; 204 + renewed cookie, 401 for an invalid/used token, 403 for another customer's token.
-- `GET /api/v1/bootstrap?expiry=YYYY-MM-DD` — cached SPY state and full option-chain snapshot.
-- `GET /api/v1/candles?from=YYYY-MM-DD&to=YYYY-MM-DD` — allowlisted SPY minute candles.
-- `GET /api/v1/stream?expiry=YYYY-MM-DD&range=10` — SSE events (`stock_tick`, `stock_quote`, `option_trade`, `option_quote_batch`, `feed_status`, `resync`).
+- `GET /api/v1/bootstrap?symbol=SPY&expiry=YYYY-MM-DD` — cached stock state and full option-chain snapshot.
+- `GET /api/v1/candles?symbol=SPY&from=YYYY-MM-DD&to=YYYY-MM-DD` — allowlisted minute candles. `symbol` is `SPY` (default) or `QQQ` on every market route.
+- `GET /api/v1/stream?symbol=SPY&expiry=YYYY-MM-DD&range=10` — SSE events (`stock_tick`, `stock_quote`, `option_trade`, `option_quote_batch`, `feed_status`, `resync`).
 - `GET /healthz` — process liveness without sensitive details.
 - `GET /readyz` — reports whether at least one provider credential is configured.
 

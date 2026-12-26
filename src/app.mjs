@@ -3,7 +3,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
 import { createSecurityHeaders } from "./security.mjs";
-import { isValidExpiry, isValidDate, UpstreamError } from "./massive.mjs";
+import { DEFAULT_SYMBOL, isValidExpiry, isValidDate, SYMBOLS, UpstreamError } from "./massive.mjs";
 import { errorDetails, log } from "./logger.mjs";
 
 const LOGGED_ROUTES = new Set([
@@ -303,13 +303,18 @@ export function createRequestHandler({ config, auth, market, provider, hub }) {
         sendJson(response, config, 200, { authenticated: true, user: { id: user.sub, roles: user.roles } });
         return;
       }
+      const symbol = url.searchParams.get("symbol") || DEFAULT_SYMBOL;
+      if (url.pathname.startsWith("/api/v1/") && !SYMBOLS.includes(symbol)) {
+        sendJson(response, config, 400, { error: "invalid_symbol" });
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/v1/bootstrap") {
         const expiry = url.searchParams.get("expiry") || "";
         if (!isValidExpiry(expiry)) {
           sendJson(response, config, 400, { error: "invalid_expiry" });
           return;
         }
-        const payload = await market.getBootstrap(expiry);
+        const payload = await market.getBootstrap(expiry, symbol);
         provider.syncSubscriptions();   // a freshly loaded chain may change the contracts to stream
         await sendLargeJson(request, response, config, payload);
         return;
@@ -321,7 +326,7 @@ export function createRequestHandler({ config, auth, market, provider, hub }) {
           sendJson(response, config, 400, { error: "invalid_date_range" });
           return;
         }
-        await sendLargeJson(request, response, config, await market.getCandles(from, to));
+        await sendLargeJson(request, response, config, await market.getCandles(from, to, symbol));
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/v1/stream") {
@@ -338,7 +343,7 @@ export function createRequestHandler({ config, auth, market, provider, hub }) {
           "Connection": "keep-alive",
           "X-Accel-Buffering": "no"
         });
-        const client = hub.add(request, response, user, { expiry, range });
+        const client = hub.add(request, response, user, { symbol, expiry, range });
         streamConnected = true;
         log("info", "sse.connected", { requestId, route });
         hub.sendDirect(client, "feed_status", { ...provider.status, timestamp: Date.now() });

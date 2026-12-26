@@ -85,7 +85,7 @@ export function loadConfig(env = process.env) {
     upstreamTimeoutMs: integer(env, "UPSTREAM_TIMEOUT_MS", 10000, 1000, 60000),
     restCacheMs: integer(env, "REST_CACHE_MS", 2500, 250, 60000),
     maxSseClients: integer(env, "MAX_SSE_CLIENTS", 100, 1, 10000),
-    maxSseClientsPerUser: integer(env, "MAX_SSE_CLIENTS_PER_USER", 3, 1, 20),
+    maxSseClientsPerUser: integer(env, "MAX_SSE_CLIENTS_PER_USER", 4, 1, 20),
     maxOptionContracts: integer(env, "MAX_OPTION_CONTRACTS", 1000, 1, 1000),
     maxOptionChainPages: integer(env, "MAX_OPTION_CHAIN_PAGES", 20, 1, 100),
     maxOptionChainResults: integer(env, "MAX_OPTION_CHAIN_RESULTS", 5000, 250, 25000),

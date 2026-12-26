@@ -1,8 +1,11 @@
 import { errorDetails, log } from "./logger.mjs";
 
-const OPTION_SYMBOL = /^O:SPY(\d{6})([CP])(\d{8})$/;
+// Underlyings the terminal can show. The first one is the default for requests without a symbol.
+export const SYMBOLS = ["SPY", "QQQ"];
+export const DEFAULT_SYMBOL = SYMBOLS[0];
+const OPTION_SYMBOL = new RegExp(`^O:(${SYMBOLS.join("|")})(\\d{6})([CP])(\\d{8})$`);
 const RECENT_QUOTES_PER_SYMBOL = 4;
-// SPY NBBO changes far more often than the browser needs (it only uses it to reject bad prints).
+// Stock NBBO changes far more often than the browser needs (it only uses it to reject bad prints).
 const STOCK_QUOTE_FLUSH_MS = 250;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -31,18 +34,19 @@ export function parseOptionSymbol(symbol) {
   const match = OPTION_SYMBOL.exec(String(symbol || ""));
   if (!match) return null;
   return {
-    expiry: `20${match[1].slice(0, 2)}-${match[1].slice(2, 4)}-${match[1].slice(4, 6)}`,
-    side: match[2] === "C" ? "call" : "put",
-    strike: Number(match[3]) / 1000
+    underlying: match[1],
+    expiry: `20${match[2].slice(0, 2)}-${match[2].slice(2, 4)}-${match[2].slice(4, 6)}`,
+    side: match[3] === "C" ? "call" : "put",
+    strike: Number(match[4]) / 1000
   };
 }
 
-function optionSymbol(expiry, side, strike) {
+function optionSymbol(underlying, expiry, side, strike) {
   if (!isValidExpiry(expiry) || !['call', 'put'].includes(side) || !Number.isFinite(strike)) return null;
   const date = expiry.replaceAll("-", "").slice(2);
   const type = side === "call" ? "C" : "P";
   const encodedStrike = Math.round(strike * 1000).toString().padStart(8, "0");
-  const symbol = `O:SPY${date}${type}${encodedStrike}`;
+  const symbol = `O:${underlying}${date}${type}${encodedStrike}`;
   return OPTION_SYMBOL.test(symbol) ? symbol : null;
 }
 
@@ -70,14 +74,14 @@ function numericFields(source, names, bounds = {}) {
   return output;
 }
 
-function sanitizeOptionContract(raw, requestedExpiry) {
+function sanitizeOptionContract(raw, requestedExpiry, underlying) {
   const details = raw?.details || {};
   const side = details.contract_type;
   const strike = finite(details.strike_price, { min: 0.001, max: 100_000 });
   if (!['call', 'put'].includes(side) || strike == null) return null;
   const expiry = isValidExpiry(details.expiration_date) ? details.expiration_date : requestedExpiry;
   if (expiry !== requestedExpiry) return null;
-  const ticker = OPTION_SYMBOL.test(details.ticker || "") ? details.ticker : optionSymbol(expiry, side, strike);
+  const ticker = parseOptionSymbol(details.ticker)?.underlying === underlying ? details.ticker : optionSymbol(underlying, expiry, side, strike);
   if (!ticker) return null;
   const day = numericFields(raw.day, ['open', 'high', 'low', 'close', 'volume', 'vwap', 'change', 'change_percent', 'last_updated']);
   const lastTrade = numericFields(raw.last_trade, ['price', 'size', 'sip_timestamp', 'exchange', 'last_updated']);
@@ -127,26 +131,25 @@ export class MarketDataService {
     this.config = config;
     this.cache = new Map();
     this.inflight = new Map();
-    this.chains = new Map();
-    this.currentStock = null;
+    this.chains = new Map();        // `${symbol}:${expiry}` -> { results, fetchedAt }
+    this.stocks = new Map();        // symbol -> latest price
     this.feedStatus = { stocks: "idle", options: "idle" };
-    this.optionsAccessDeniedUntil = 0;
-    this.optionsAccessError = null;
+    this.optionsDenied = new Map(); // symbol -> { error, until }: one symbol's denial must not block the other
   }
 
   setFeedStatus(kind, status) {
     this.feedStatus[kind] = status;
   }
 
-  updateStock(price, source, timestamp = Date.now(), previousClose = null) {
+  updateStock(symbol, price, source, timestamp = Date.now(), previousClose = null) {
     const safePrice = finite(price, { min: 0.0001, max: 1_000_000 });
     if (safePrice == null) return;
-    this.currentStock = {
+    this.stocks.set(symbol, {
       price: safePrice,
-      previousClose: finite(previousClose, { min: 0.0001, max: 1_000_000 }) ?? this.currentStock?.previousClose ?? null,
+      previousClose: finite(previousClose, { min: 0.0001, max: 1_000_000 }) ?? this.stocks.get(symbol)?.previousClose ?? null,
       source,
       timestamp: safeTimestamp(timestamp)
-    };
+    });
   }
 
   async cached(key, ttlMs, loader) {
@@ -225,25 +228,27 @@ export class MarketDataService {
     }
   }
 
-  async getStockSnapshot() {
-    return this.cached("stock-snapshot", this.config.restCacheMs, async () => {
-      const payload = await this.requestJson("/v2/snapshot/locale/us/markets/stocks/tickers/SPY", this.config.stocksApiKey, "stock_snapshot");
+  async getStockSnapshot(symbol = DEFAULT_SYMBOL) {
+    return this.cached(`stock-snapshot:${symbol}`, this.config.restCacheMs, async () => {
+      const payload = await this.requestJson(`/v2/snapshot/locale/us/markets/stocks/tickers/${symbol}`, this.config.stocksApiKey, "stock_snapshot");
       const ticker = payload?.ticker || {};
       // Before the open and on market holidays the snapshot's day bar is all zeros, so "??" would keep 0
-      // and SPY would show nothing. Take the first positive price, ending with the previous close.
+      // and the price would show nothing. Take the first positive price, ending with the previous close.
       const previousClose = ticker?.prevDay?.c;
       const price = [ticker?.day?.c, ticker?.lastTrade?.p, ticker?.min?.c, previousClose]
         .find(value => finite(value, { min: 0.0001, max: 1_000_000 }) != null);
-      this.updateStock(price, "rest", Date.now(), previousClose);
-      return this.currentStock;
+      this.updateStock(symbol, price, "rest", Date.now(), previousClose);
+      return this.stocks.get(symbol) ?? null;
     });
   }
 
-  async getOptionChain(expiry) {
+  async getOptionChain(expiry, symbol = DEFAULT_SYMBOL) {
     if (!isValidExpiry(expiry)) throw Object.assign(new Error("Invalid expiration date"), { status: 400 });
-    if (this.optionsAccessError && Date.now() < this.optionsAccessDeniedUntil) throw this.optionsAccessError;
-    return this.cached(`chain:${expiry}`, this.config.restCacheMs, async () => {
-      let path = `/v3/snapshot/options/SPY?expiration_date=${encodeURIComponent(expiry)}&limit=250`;
+    const denied = this.optionsDenied.get(symbol);
+    if (denied && Date.now() < denied.until) throw denied.error;
+    const snapshotPath = `/v3/snapshot/options/${symbol}`;
+    return this.cached(`chain:${symbol}:${expiry}`, this.config.restCacheMs, async () => {
+      let path = `${snapshotPath}?expiration_date=${encodeURIComponent(expiry)}&limit=250`;
       const results = [];
       const seen = new Set();
       for (let page = 0; path && page < this.config.maxOptionChainPages; page++) {
@@ -252,43 +257,40 @@ export class MarketDataService {
         const payload = await this.requestJson(path, this.config.optionsApiKey, "option_chain");
         if (Array.isArray(payload?.results)) {
           const remaining = this.config.maxOptionChainResults - results.length;
-          results.push(...payload.results.slice(0, remaining).map(item => sanitizeOptionContract(item, expiry)).filter(Boolean));
+          results.push(...payload.results.slice(0, remaining).map(item => sanitizeOptionContract(item, expiry, symbol)).filter(Boolean));
         }
         if (results.length >= this.config.maxOptionChainResults || !payload?.next_url) break;
         const next = new URL(payload.next_url, this.config.restBaseUrl);
         const allowedOrigins = new Set([new URL(this.config.restBaseUrl).origin, "https://api.massive.com", "https://api.polygon.io"]);
-        if (!allowedOrigins.has(next.origin) || next.pathname !== "/v3/snapshot/options/SPY") {
+        if (!allowedOrigins.has(next.origin) || next.pathname !== snapshotPath) {
           throw new UpstreamError("Rejected upstream pagination URL", 502);
         }
         next.searchParams.delete("apiKey");
         path = `${next.pathname}${next.search}`;
       }
-      this.chains.set(expiry, { results, fetchedAt: Date.now() });
+      this.chains.set(`${symbol}:${expiry}`, { results, fetchedAt: Date.now() });
       return results;
     }).catch(error => {
-      if (error?.status === 403) {
-        this.optionsAccessError = error;
-        this.optionsAccessDeniedUntil = Date.now() + 60_000;
-      }
+      if (error?.status === 403) this.optionsDenied.set(symbol, { error, until: Date.now() + 60_000 });
       throw error;
     });
   }
 
-  async getBootstrap(expiry) {
+  async getBootstrap(expiry, symbol = DEFAULT_SYMBOL) {
     const [stockResult, chainResult] = await Promise.allSettled([
-      this.getStockSnapshot(),
-      this.getOptionChain(expiry)
+      this.getStockSnapshot(symbol),
+      this.getOptionChain(expiry, symbol)
     ]);
     if (stockResult.status === "rejected" && chainResult.status === "rejected") throw stockResult.reason;
     const chain = chainResult.status === "fulfilled" ? chainResult.value : [];
     const chainPrice = chain.find(item => finite(item?.underlying_asset?.price, { min: 0.0001 }))?.underlying_asset?.price;
-    if (!this.currentStock && chainPrice) this.updateStock(chainPrice, "options", Date.now());
+    if (!this.stocks.get(symbol) && chainPrice) this.updateStock(symbol, chainPrice, "options", Date.now());
     return {
       schemaVersion: 1,
-      symbol: "SPY",
+      symbol,
       expiry,
       generatedAt: Date.now(),
-      stock: this.currentStock,
+      stock: this.stocks.get(symbol) ?? null,
       stockWarning: stockResult.status === "rejected" ? "Stock snapshot is unavailable; using the options feed when possible." : null,
       optionsError: chainResult.status === "rejected" ? {
         status: chainResult.reason?.status || 502,
@@ -299,16 +301,16 @@ export class MarketDataService {
     };
   }
 
-  async getCandles(from, to) {
+  async getCandles(from, to, symbol = DEFAULT_SYMBOL) {
     if (!isValidDate(from) || !isValidDate(to) || from > to) {
       throw Object.assign(new Error("Invalid candle date range"), { status: 400 });
     }
     const days = (new Date(`${to}T00:00:00Z`) - new Date(`${from}T00:00:00Z`)) / 86400000;
     if (days > 45) throw Object.assign(new Error("Candle date range is too large"), { status: 400 });
-    const key = `candles:${from}:${to}`;
+    const key = `candles:${symbol}:${from}:${to}`;
     return this.cached(key, Math.max(this.config.restCacheMs, 5000), async () => {
       const payload = await this.requestJson(
-        `/v2/aggs/ticker/SPY/range/1/minute/${from}/${to}?adjusted=true&sort=asc&limit=50000`,
+        `/v2/aggs/ticker/${symbol}/range/1/minute/${from}/${to}?adjusted=true&sort=asc&limit=50000`,
         this.config.stocksApiKey,
         "candles"
       );
@@ -316,12 +318,16 @@ export class MarketDataService {
     });
   }
 
+  /** Contracts nearest the money first. Over the provider cap, the underlyings take turns so one cannot crowd out the other. */
   desiredOptionContracts(subscriptions) {
-    const candidates = new Map();
-    const reference = this.currentStock?.price;
+    const candidates = new Map(); // underlying -> Map(contract -> distance)
     for (const subscription of subscriptions) {
-      const chain = this.chains.get(subscription.expiry)?.results || [];
+      const underlying = subscription.symbol || DEFAULT_SYMBOL;
+      const reference = this.stocks.get(underlying)?.price;
+      const chain = this.chains.get(`${underlying}:${subscription.expiry}`)?.results || [];
       const range = subscription.range === 0 ? Infinity : subscription.range;
+      if (!candidates.has(underlying)) candidates.set(underlying, new Map());
+      const distances = candidates.get(underlying);
       for (const item of chain) {
         const details = item?.details || {};
         const strike = finite(details.strike_price, { min: 0.001, max: 100000 });
@@ -329,17 +335,23 @@ export class MarketDataService {
         if (Number.isFinite(reference) && Math.abs(strike - reference) > range) continue;
         const symbol = OPTION_SYMBOL.test(details.ticker || "")
           ? details.ticker
-          : optionSymbol(subscription.expiry, details.contract_type, strike);
+          : optionSymbol(underlying, subscription.expiry, details.contract_type, strike);
         if (!symbol) continue;
         const distance = Number.isFinite(reference) ? Math.abs(strike - reference) : strike;
-        const previous = candidates.get(symbol);
-        if (previous == null || distance < previous) candidates.set(symbol, distance);
+        const previous = distances.get(symbol);
+        if (previous == null || distance < previous) distances.set(symbol, distance);
       }
     }
-    return [...candidates.entries()]
+    const queues = [...candidates.values()].map(distances => [...distances.entries()]
       .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
-      .slice(0, this.config.maxOptionContracts)
-      .map(([symbol]) => symbol);
+      .map(([symbol]) => symbol));
+    const total = queues.reduce((sum, queue) => sum + queue.length, 0);
+    const limit = Math.min(total, this.config.maxOptionContracts);
+    const selected = [];
+    for (let index = 0; selected.length < limit; index++) {
+      for (const queue of queues) if (index < queue.length && selected.length < limit) selected.push(queue[index]);
+    }
+    return selected;
   }
 }
 
@@ -360,7 +372,7 @@ export class MassiveProvider {
     // 100 ms batch). Each trade carries the prevailing one, because the browser only sees
     // the batched quotes and would otherwise classify against a quote 100-200 ms old.
     this.recentQuotes = new Map();
-    this.pendingStockQuote = null;
+    this.pendingStockQuotes = new Map(); // symbol -> latest NBBO
     this.stockQuoteTimer = null;
   }
 
@@ -439,7 +451,7 @@ export class MassiveProvider {
           if (message.status === "auth_success" || message.message === "authenticated") {
             this.backoff[kind] = 1000;
             this.updateStatus(kind, "live");
-            if (kind === "stocks") socket.send(JSON.stringify({ action: "subscribe", params: "T.SPY,Q.SPY,A.SPY" }));
+            if (kind === "stocks") socket.send(JSON.stringify({ action: "subscribe", params: SYMBOLS.flatMap(symbol => [`T.${symbol}`, `Q.${symbol}`, `A.${symbol}`]).join(",") }));
             else { this.optionSubscriptions.clear(); this.syncSubscriptions(); }
           } else if (message.status === "auth_failed") {
             this.updateStatus(kind, "auth-failed", message.message || "Provider rejected the API key");
@@ -493,18 +505,19 @@ export class MassiveProvider {
   }
 
   handleStock(message) {
-    if (message?.sym !== "SPY") return;
+    const symbol = message?.sym;
+    if (!SYMBOLS.includes(symbol)) return;
     if (message.ev === "Q") {
       const bid = finite(message.bp, { min: 0.0001, max: 1_000_000 });
       const ask = finite(message.ap, { min: 0.0001, max: 1_000_000 });
       if (bid != null && ask != null && ask >= bid) {
-        // Coalesce: publish only the latest SPY NBBO every STOCK_QUOTE_FLUSH_MS instead of every update.
-        this.pendingStockQuote = { bid, ask, timestamp: safeTimestamp(message.t) };
+        // Coalesce: publish only the latest NBBO of each symbol every STOCK_QUOTE_FLUSH_MS instead of every update.
+        this.pendingStockQuotes.set(symbol, { bid, ask, timestamp: safeTimestamp(message.t) });
         this.stockQuoteTimer ??= setTimeout(() => {
           this.stockQuoteTimer = null;
-          const quote = this.pendingStockQuote;
-          this.pendingStockQuote = null;
-          if (quote) this.hub.publish("stock_quote", quote);
+          const quotes = [...this.pendingStockQuotes];
+          this.pendingStockQuotes.clear();
+          for (const [quoteSymbol, quote] of quotes) this.hub.publish("stock_quote", quote, { symbol: quoteSymbol });
         }, STOCK_QUOTE_FLUSH_MS);
         this.stockQuoteTimer.unref?.();
       }
@@ -514,8 +527,8 @@ export class MassiveProvider {
     const price = finite(message.ev === "T" ? message.p : (message.vw ?? message.c), { min: 0.0001, max: 1_000_000 });
     if (price == null) return;
     const timestamp = safeTimestamp(message.t ?? message.e ?? message.s);
-    this.market.updateStock(price, "ws", timestamp);
-    this.hub.publish("stock_tick", { price, source: "ws", timestamp });
+    this.market.updateStock(symbol, price, "ws", timestamp);
+    this.hub.publish("stock_tick", { price, source: "ws", timestamp }, { symbol });
   }
 
   handleOption(message) {
@@ -549,7 +562,7 @@ export class MassiveProvider {
     };
     const nbbo = this.prevailingQuote(message.sym, trade.t);
     if (nbbo) Object.assign(trade, { bp: nbbo.bp, ap: nbbo.ap, qt: nbbo.t });
-    this.hub.publish("option_trade", trade, { expiry: parsed.expiry });
+    this.hub.publish("option_trade", trade, { symbol: parsed.underlying, expiry: parsed.expiry });
   }
 
   scheduleQuoteFlush() {
@@ -558,15 +571,14 @@ export class MassiveProvider {
       this.quoteTimer = null;
       const groups = new Map();
       for (const quote of this.pendingQuotes.values()) {
-        const expiry = parseOptionSymbol(quote.sym)?.expiry;
-        if (!expiry) continue;
-        if (!groups.has(expiry)) groups.set(expiry, []);
-        groups.get(expiry).push(quote);
+        const parsed = parseOptionSymbol(quote.sym);
+        if (!parsed) continue;
+        const key = `${parsed.underlying}:${parsed.expiry}`;
+        if (!groups.has(key)) groups.set(key, { audience: { symbol: parsed.underlying, expiry: parsed.expiry }, quotes: [] });
+        groups.get(key).quotes.push(quote);
       }
       this.pendingQuotes.clear();
-      for (const [expiry, quotes] of groups) {
-        this.hub.publish("option_quote_batch", quotes, { expiry });
-      }
+      for (const { audience, quotes } of groups.values()) this.hub.publish("option_quote_batch", quotes, audience);
     }, 100);
     this.quoteTimer.unref?.();
   }

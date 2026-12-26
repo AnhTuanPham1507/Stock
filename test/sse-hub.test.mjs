@@ -58,3 +58,23 @@ test("an event is serialized once and shared by every subscriber", t => {
   assert.equal(a.response.chunks.at(-1), b.response.chunks.at(-1));
   assert.match(a.response.chunks.at(-1), /^id: \d+\nevent: stock_tick\ndata: \{"price":1\}\n\n$/);
 });
+
+test("a viewer receives and replays only the symbol being watched", t => {
+  const sse = hub(2);
+  t.after(() => sse.close());
+  const expiry = "2030-01-04";
+  const old = fakeStream(), qqq = fakeStream();
+  sse.add(old.request, old.response, user, { expiry, range: 10 }); // no symbol: page loaded before the update
+  sse.add(qqq.request, qqq.response, user, { symbol: "QQQ", expiry, range: 10 });
+  sse.publish("option_trade", { n: "q1" }, { symbol: "QQQ", expiry });
+  const lastSeen = Math.max(...events(qqq.response).map(event => event.id));
+  sse.remove([...sse.clients][1]);
+  sse.publish("option_trade", { n: "q2" }, { symbol: "QQQ", expiry });
+  for (let i = 0; i < 10; i++) sse.publish("option_trade", { n: `s${i}` }, { symbol: "SPY", expiry });
+  assert.equal(old.response.chunks.join("").includes('"n":"q'), false);
+  assert.ok(old.response.chunks.join("").includes('"n":"s9"'));
+  const again = fakeStream(lastSeen);
+  sse.add(again.request, again.response, user, { symbol: "QQQ", expiry, range: 10 });
+  const text = again.response.chunks.join("");
+  assert.ok(text.includes('"n":"q2"') && !text.includes('"n":"s') && !text.includes("resync"));
+});
