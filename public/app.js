@@ -263,6 +263,7 @@ const PRESSURE_WINDOW_MS = 60 * 60 * 1000; // giống bản HTML của khách (l
 const PRESSURE_RETENTION_MS = 65 * 60 * 1000;
 const PRESSURE_MEMORY_MAX = 20000;
 const PRESSURE_STORE_MAX = 2500;
+const PRESSURE_KEEP_PREMIUM = 50000; // lệnh từ mức này được ưu tiên giữ đủ 65 phút khi danh sách chạm trần
 const PRESSURE_RENDER_MAX = 200;
 const PRESSURE_STORE_KEY_PREFIX = dataKey("spy_pressure_prints_v5");
 const PRESSURE_CHANNEL_NAME = dataKey("spy-flow-pressure-v4");
@@ -360,12 +361,21 @@ function normalizePressureRecord(raw){
   };
 }
 
+// Cắt danh sách (mới nhất đứng trước) về đúng `max`: giữ lệnh lớn trước, chỗ còn lại dành cho lệnh nhỏ gần nhất.
+// QQQ/SPY có hàng chục lệnh nhỏ mỗi giây, nếu chỉ lấy lệnh gần nhất thì lệnh lớn mất sau vài phút.
+function capPressurePrints(list,max){
+  if(list.length<=max) return list;
+  let large=0;
+  for(const p of list) if(p.prem>=PRESSURE_KEEP_PREMIUM) large++;
+  let largeRoom=Math.min(large,max),smallRoom=max-largeRoom;
+  return list.filter(p=>p.prem>=PRESSURE_KEEP_PREMIUM?largeRoom-->0:smallRoom-->0);
+}
+
 function prunePressurePrints(){
   const cutoff=Date.now()-PRESSURE_RETENTION_MS;
-  pressurePrints=pressurePrints
+  pressurePrints=capPressurePrints(pressurePrints
     .filter(p=>fTS(p.ts)>=cutoff)
-    .sort((a,b)=>b.ts-a.ts)
-    .slice(0,PRESSURE_MEMORY_MAX);
+    .sort((a,b)=>b.ts-a.ts),PRESSURE_MEMORY_MAX);
   pressurePrintIds=new Set(pressurePrints.map(p=>p.id));
 }
 
@@ -380,7 +390,7 @@ function schedulePressurePersist(){
 function persistPressurePrints(expiry=getSelectedExpiry()){
   try{
     prunePressurePrints();
-    localStorage.setItem(pressureStoreKey(expiry),JSON.stringify(pressurePrints.slice(0,PRESSURE_STORE_MAX)));
+    localStorage.setItem(pressureStoreKey(expiry),JSON.stringify(capPressurePrints(pressurePrints,PRESSURE_STORE_MAX)));
     const bg=document.getElementById("pressure-bg-status");
     if(bg){bg.textContent="● BACKGROUND BUFFER ON";bg.style.color="var(--green)";}
   }catch(_){
@@ -397,9 +407,15 @@ function addPressurePrint(raw,{broadcast=false,persist=true}={}){
   // Giờ cao điểm lệnh cũ nhất hết hạn gần như mỗi lệnh mới; gọi prunePressurePrints() (lọc + sắp xếp + dựng lại Set
   // toàn bộ danh sách) ở đây làm mỗi lệnh tốn ~4 ms và treo dashboard. Chỉ cắt các lệnh hết hạn ở cuối danh sách;
   // lần dọn đầy đủ vẫn chạy trong persistPressurePrints (tối đa 1,5 s một lần). Khi đã chạm PRESSURE_MEMORY_MAX thì mỗi lệnh
-  // mới đều vượt trần, nên cũng chỉ bỏ bớt lệnh cũ nhất ở cuối thay vì dọn toàn bộ.
+  // mới đều vượt trần, nên cũng chỉ bỏ lệnh nhỏ cũ nhất (lệnh lớn giữ lại) thay vì dọn toàn bộ.
   const cutoff=Date.now()-PRESSURE_RETENTION_MS;
-  while(pressurePrints.length&&(pressurePrints.length>PRESSURE_MEMORY_MAX||fTS(pressurePrints[pressurePrints.length-1].ts)<cutoff))pressurePrintIds.delete(pressurePrints.pop().id);
+  while(pressurePrints.length&&fTS(pressurePrints[pressurePrints.length-1].ts)<cutoff)pressurePrintIds.delete(pressurePrints.pop().id);
+  if(pressurePrints.length>PRESSURE_MEMORY_MAX){
+    let i=pressurePrints.length-1;
+    while(i>0&&pressurePrints[i].prem>=PRESSURE_KEEP_PREMIUM)i--;
+    if(i===0)i=pressurePrints.length-1; // toàn lệnh lớn: bỏ lệnh cũ nhất
+    pressurePrintIds.delete(pressurePrints.splice(i,1)[0].id);
+  }
   if(persist) schedulePressurePersist();
   if(broadcast && pressureChannel){
     try { pressureChannel.postMessage({type:"print",source:pressureInstanceId,record:p}); } catch(_){}

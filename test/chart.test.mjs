@@ -280,8 +280,8 @@ test('15m ORB uses 09:30-09:45 New York candles and locks only when all 15 minut
 });
 
 test('pressure prints drop expired entries from the tail without a full prune on every new print',()=>{
-  const ctx=context(['normalizePressureRecord','prunePressurePrints','addPressurePrint'],`
-    const PRESSURE_RETENTION_MS=60000,PRESSURE_MEMORY_MAX=20000;let pressurePrints=[],pressurePrintIds=new Set(),pressureChannel=null,prunes=0;
+  const ctx=context(['normalizePressureRecord','capPressurePrints','prunePressurePrints','addPressurePrint'],`
+    const PRESSURE_KEEP_PREMIUM=50000,PRESSURE_RETENTION_MS=60000,PRESSURE_MEMORY_MAX=20000;let pressurePrints=[],pressurePrintIds=new Set(),pressureChannel=null,prunes=0;
     function tapeTsMs(v){return Number(v);}const fTS=ts=>tapeTsMs(ts);function getSelectedExpiry(){return '2026-11-30';}function isValidExpiry(){return true;}
     function schedulePressurePersist(){}`);
   vm.runInContext('const fullPrune=prunePressurePrints;prunePressurePrints=function(){prunes++;return fullPrune();};',ctx);
@@ -297,8 +297,8 @@ test('pressure prints drop expired entries from the tail without a full prune on
 });
 
 test('pressure prints at the memory cap drop the oldest print instead of a full prune',()=>{
-  const ctx=context(['normalizePressureRecord','prunePressurePrints','addPressurePrint'],`
-    const PRESSURE_RETENTION_MS=3600000,PRESSURE_MEMORY_MAX=3;let pressurePrints=[],pressurePrintIds=new Set(),pressureChannel=null,prunes=0;
+  const ctx=context(['normalizePressureRecord','capPressurePrints','prunePressurePrints','addPressurePrint'],`
+    const PRESSURE_KEEP_PREMIUM=50000,PRESSURE_RETENTION_MS=3600000,PRESSURE_MEMORY_MAX=3;let pressurePrints=[],pressurePrintIds=new Set(),pressureChannel=null,prunes=0;
     function tapeTsMs(v){return Number(v);}const fTS=ts=>tapeTsMs(ts);function getSelectedExpiry(){return '2026-11-30';}function isValidExpiry(){return true;}
     function schedulePressurePersist(){}`);
   vm.runInContext('const fullPrune=prunePressurePrints;prunePressurePrints=function(){prunes++;return fullPrune();};',ctx);
@@ -395,4 +395,24 @@ test('compact flow tape storage round-trips and still reads the previous format'
   assert.ok(JSON.stringify(packed).length<JSON.stringify(print).length*.6);
   assert.equal(JSON.parse(read(ctx.packTapePrint({...print,delta:null,bid:undefined}))).delta,null,'a missing value must not become 0');
   assert.equal(JSON.parse(read({...print,sym:'O:SPY261228C00478000'})).sym,'','a contract of the other symbol is not trusted');
+});
+
+test('large pressure prints survive the memory cap and the saved copy, small ones give way',()=>{
+  const ctx=context(['normalizePressureRecord','capPressurePrints','prunePressurePrints','addPressurePrint','persistPressurePrints'],`
+    const PRESSURE_KEEP_PREMIUM=50000,PRESSURE_RETENTION_MS=3900000,PRESSURE_MEMORY_MAX=5,PRESSURE_STORE_MAX=3;let pressurePrints=[],pressurePrintIds=new Set(),pressureChannel=null,saved='';
+    const localStorage={setItem(_,v){saved=v;}},document={getElementById(){return null;}};
+    function pressureStoreKey(){return 'k';}
+    function tapeTsMs(v){return Number(v);}const fTS=ts=>tapeTsMs(ts);function getSelectedExpiry(){return '2026-12-28';}function isValidExpiry(){return true;}
+    function schedulePressurePersist(){}`);
+  const now=Date.now(),rec=(id,ts,size=1)=>({id,ts,expiration:'2026-12-28',side:'call',strike:675,price:1,size,prem:size*100});
+  ctx.addPressurePrint(rec('expired',now-3950000,1000),{persist:false});
+  ctx.addPressurePrint(rec('big1',now-3000000,1000),{persist:false});
+  ctx.addPressurePrint(rec('big2',now-2000000,500),{persist:false});
+  for(let i=0;i<20;i++)ctx.addPressurePrint(rec('s'+i,now-60000+i*1000),{persist:false});
+  assert.equal(vm.runInContext('pressurePrints.map(p=>p.id).join()',ctx),'s19,s18,s17,big2,big1');
+  assert.equal(vm.runInContext('pressurePrintIds.size',ctx),5);
+  ctx.persistPressurePrints();
+  assert.equal(JSON.parse(vm.runInContext('saved',ctx)).map(p=>p.id).join(),'s19,big2,big1');
+  for(let i=0;i<8;i++)ctx.addPressurePrint(rec('b'+i,now-1000+i,900),{persist:false});
+  assert.equal(vm.runInContext('pressurePrints.map(p=>p.id).join()',ctx),'b7,b6,b5,b4,b3','only large prints left: the oldest goes');
 });
